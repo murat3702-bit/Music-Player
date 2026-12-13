@@ -64,25 +64,37 @@ class Repository(private val app: Context, val db: MusicDb) {
 
     private fun queryMediaStore(): List<TrackEntity> {
         val out = ArrayList<TrackEntity>()
-        val m = MediaStore.Audio.Media
         val projection = arrayOf(
-            m._ID, m.TITLE, m.ARTIST, m.ALBUM, m.ALBUM_ID, m.DURATION,
-            m.DATE_ADDED, m.DATA, m.MIME_TYPE, m.SIZE, m.TRACK
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.ALBUM_ID,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.TRACK
         )
         app.contentResolver.query(
-            m.EXTERNAL_CONTENT_URI, projection, "${m.IS_MUSIC} != 0", null, null
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            "${MediaStore.Audio.Media.IS_MUSIC} != 0",
+            null,
+            null
         )?.use { c ->
-            val iId = c.getColumnIndexOrThrow(m._ID)
-            val iTitle = c.getColumnIndexOrThrow(m.TITLE)
-            val iArtist = c.getColumnIndexOrThrow(m.ARTIST)
-            val iAlbum = c.getColumnIndexOrThrow(m.ALBUM)
-            val iAlbumId = c.getColumnIndexOrThrow(m.ALBUM_ID)
-            val iDur = c.getColumnIndexOrThrow(m.DURATION)
-            val iDate = c.getColumnIndexOrThrow(m.DATE_ADDED)
-            val iData = c.getColumnIndexOrThrow(m.DATA)
-            val iMime = c.getColumnIndexOrThrow(m.MIME_TYPE)
-            val iSize = c.getColumnIndexOrThrow(m.SIZE)
-            val iTrack = c.getColumnIndexOrThrow(m.TRACK)
+            val iId = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val iTitle = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val iArtist = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val iAlbum = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+            val iAlbumId = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+            val iDur = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val iDate = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+            val iData = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+            val iMime = c.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+            val iSize = c.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+            val iTrack = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
                 val path = c.getString(iData) ?: "content://media/external/audio/media/$id"
@@ -212,49 +224,3 @@ class Repository(private val app: Context, val db: MusicDb) {
         }
     }
 
-    /** URI'si olmayan (Android Auto'dan gelen) öğeleri tam öğelere çevirir. */
-    suspend fun resolve(items: List<MediaItem>): List<MediaItem> {
-        val out = ArrayList<MediaItem>(items.size)
-        for (item in items) {
-            if (item.localConfiguration != null) {
-                out.add(item)
-                continue
-            }
-            val parsed = MediaIds.parseTrack(item.mediaId)
-            if (parsed != null) {
-                dao.track(parsed.second)?.let { out.add(it.toMediaItem(parsed.first)) }
-            }
-        }
-        return out
-    }
-
-    /** Tek bir parça seçildiğinde bağlamındaki tüm listeyi kuyruğa yükler. */
-    suspend fun expandForPlayback(item: MediaItem): Pair<List<MediaItem>, Int>? {
-        val (ctx, tid) = MediaIds.parseTrack(item.mediaId) ?: return null
-        val list = tracksFor(ctx)
-        val idx = list.indexOfFirst { it.id == tid }
-        if (idx < 0) return null
-        return withContext(Dispatchers.Default) { list.map { it.toMediaItem(ctx) } to idx }
-    }
-
-    companion object {
-        /** Albüm / sanatçı / klasör bağlamları. Tanınmayan bağlam için null döner. */
-        fun byContext(all: List<TrackEntity>, ctx: String): List<TrackEntity>? {
-            return when {
-                ctx.startsWith("album:") -> {
-                    val id = ctx.removePrefix("album:").toLongOrNull() ?: return null
-                    all.filter { it.albumId == id }.sortedBy { it.trackNo }
-                }
-                ctx.startsWith("artist:") -> {
-                    val name = MediaIds.dec(ctx.removePrefix("artist:"))
-                    all.filter { it.artist == name }.sortedBy { it.title.lowercase() }
-                }
-                ctx.startsWith("folder:") -> {
-                    val path = MediaIds.dec(ctx.removePrefix("folder:"))
-                    all.filter { it.folder == path }.sortedBy { it.title.lowercase() }
-                }
-                else -> null
-            }
-        }
-    }
-}
