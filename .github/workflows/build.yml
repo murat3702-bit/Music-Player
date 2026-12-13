@@ -27,7 +27,16 @@ jobs:
         with:
           gradle-version: '8.13'
 
+      - name: Keystore oluştur
+        if: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' }}
+        run: echo "${{ secrets.SIGNING_KEYSTORE_BASE64 }}" | base64 --decode > app/release.jks
+
       - name: APK derle (debug + release)
+        env:
+          SIGNING_KEYSTORE_PATH: release.jks
+          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: gradle --no-daemon assembleDebug assembleRelease
 
       - name: Debug APK yükle
