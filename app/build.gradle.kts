@@ -27,12 +27,23 @@ android {
         versionCode = 5
         versionName = "1.03"
     }
-  // Sadece Türkçe (tr) kaynaklarını APK içine dahil et, diğer dilleri çıkar
+
+    // Sadece Türkçe (tr) kaynaklarını APK içine dahil et, diğer dilleri çıkar
     androidResources {
         localeFilters += listOf("tr")
     }
 
-    // Çıktı APK dosyasını sürüm numarasına göre isimlendir (SmsApp'teki gibi)
+    // Sadece modern 64-bit ARM mimarisini paketle (FFmpeg ve native kütüphane boyutunu ciddi oranda düşürür)
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = false
+        }
+    }
+
+    // Çıktı APK dosyasını sürüm numarasına göre isimlendir
     applicationVariants.all {
         outputs.all {
             (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
@@ -65,7 +76,8 @@ android {
             applicationIdSuffix = ""
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
