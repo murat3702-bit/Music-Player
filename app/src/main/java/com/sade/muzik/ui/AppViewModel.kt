@@ -4,7 +4,10 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import com.sade.muzik.data.ExternalAudio
 import com.sade.muzik.data.ScanFolder
+import com.sade.muzik.data.extraDisplayName
+import com.sade.muzik.data.extraExternalUri
 import com.sade.muzik.data.scanFolderOf
 import com.sade.muzik.data.treeUriToPath
 import androidx.compose.runtime.getValue
@@ -171,13 +174,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             conn.ui.map { it.item }.distinctUntilChanged { a, b -> a?.mediaId == b?.mediaId }
                 .collectLatest { item ->
                     codec.value = ""
-                    if (item != null && item.extraTrackId > 0) {
+                    val extUri = item?.extraExternalUri
+                    if (item != null && (item.extraTrackId > 0 || extUri != null)) {
                         codec.value = CodecInfo.label(
-                            getApplication<Application>(), item.extraTrackId, item.extraPath ?: "",
-                            item.extraMime, item.extraSize, item.mediaMetadata.durationMs ?: 0L
+                            getApplication<Application>(), item.extraTrackId,
+                            item.extraPath ?: item.extraDisplayName ?: "",
+                            item.extraMime, item.extraSize, item.mediaMetadata.durationMs ?: 0L,
+                            uri = extUri?.let { Uri.parse(it) }
                         )
                     }
                 }
+        }
+    }
+
+    /**
+     * Dışarıdan (dosya yöneticisi vb.) açılan tek seferlik ses dosyasını çalar.
+     * Kütüphaneye, veritabanına veya klasör ayarlarına dokunmaz.
+     */
+    fun playExternal(uri: Uri) {
+        viewModelScope.launch {
+            val item = ExternalAudio.buildItem(getApplication<Application>(), uri)
+            conn.playQueue(listOf(item), 0)
+            showPlayer = true
         }
     }
 

@@ -123,7 +123,10 @@ class PlayerConnection(private val appCtx: Context) {
         val c = controller ?: return
         if (!c.isConnected) return
         for (i in c.mediaItemCount - 1 downTo 0) {
-            val p = c.getMediaItemAt(i).mediaMetadata.extras?.getString("path")
+            val extras = c.getMediaItemAt(i).mediaMetadata.extras
+            // Dışarıdan tek seferlik açılan dosyalar kütüphane klasörlerine bağlı değildir
+            if (extras?.getBoolean("external", false) == true) continue
+            val p = extras?.getString("path")
             if (p == null || p !in allowedPaths) c.removeMediaItem(i)
         }
     }

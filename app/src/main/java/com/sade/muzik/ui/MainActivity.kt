@@ -1,9 +1,12 @@
 package com.sade.muzik.ui
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import com.sade.muzik.data.ExternalAudio
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -18,9 +21,25 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 class MainActivity : ComponentActivity() {
+    private val vm: AppViewModel by viewModels()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { App() }
+        setContent { App(vm) }
+        // Ekran döndürme / süreç yeniden oluşturma durumunda aynı dosya tekrar başlatılmasın
+        if (savedInstanceState == null) handleExternal(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleExternal(intent)
+    }
+
+    /** "Birlikte aç" ile gelen ses dosyasını tek seferlik çalar; kütüphane ayarlarına dokunmaz. */
+    private fun handleExternal(intent: Intent?) {
+        val uri = ExternalAudio.consume(intent) ?: return
+        vm.playExternal(uri)
     }
 }
 

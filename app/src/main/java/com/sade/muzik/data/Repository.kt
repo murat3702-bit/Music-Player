@@ -256,6 +256,12 @@ class Repository(private val app: Context, val db: MusicDb, private val prefs: P
                 out.add(item)
                 continue
             }
+            if (item.mediaId.startsWith(ExternalAudio.ID_PREFIX)) {
+                val u = item.requestMetadata.mediaUri
+                    ?: Uri.parse(item.mediaId.removePrefix(ExternalAudio.ID_PREFIX))
+                out.add(item.buildUpon().setUri(u).build())
+                continue
+            }
             val parsed = MediaIds.parseTrack(item.mediaId)
             if (parsed != null) {
                 dao.track(parsed.second)?.let { out.add(it.toMediaItem(parsed.first)) }

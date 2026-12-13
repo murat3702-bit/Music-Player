@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.net.Uri
 import com.sade.muzik.data.Items
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -11,12 +12,16 @@ import java.util.Locale
 
 /** "FLAC • 24-bit • 96 kHz • 2840 kbps" gibi teknik etiketi üretir. */
 object CodecInfo {
-    private val cache = HashMap<Long, String>()
+    private val cache = HashMap<String, String>()
 
     suspend fun label(
-        ctx: Context, trackId: Long, path: String, mime: String, size: Long, durationMs: Long
+        ctx: Context, trackId: Long, path: String, mime: String, size: Long, durationMs: Long,
+        uri: Uri? = null
     ): String = withContext(Dispatchers.IO) {
-        cache[trackId]?.let { return@withContext it }
+        // Harici (tek seferlik) dosyalar için doğrudan URI, kütüphane parçaları için MediaStore URI'si
+        val src = uri ?: Items.trackUri(trackId)
+        val cacheKey = src.toString()
+        cache[cacheKey]?.let { return@withContext it }
         val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
         var codecMime = mime
         var sampleRate = 0
@@ -25,7 +30,7 @@ object CodecInfo {
 
         val ex = MediaExtractor()
         try {
-            ex.setDataSource(ctx, Items.trackUri(trackId), null)
+            ex.setDataSource(ctx, src, null)
             for (i in 0 until ex.trackCount) {
                 val f = ex.getTrackFormat(i)
                 val m = f.getString(MediaFormat.KEY_MIME) ?: continue
@@ -81,7 +86,7 @@ object CodecInfo {
         }
         if (bitrateKbps > 0) parts.add("$bitrateKbps kbps")
         val result = parts.joinToString(" • ")
-        cache[trackId] = result
+        cache[cacheKey] = result
         result
     }
 }

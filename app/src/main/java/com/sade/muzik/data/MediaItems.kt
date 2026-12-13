@@ -92,4 +92,7 @@ val MediaItem.extraTrackId: Long get() = mediaMetadata.extras?.getLong("trackId"
 val MediaItem.extraAlbumId: Long get() = mediaMetadata.extras?.getLong("albumId", -1L) ?: -1L
 val MediaItem.extraPath: String? get() = mediaMetadata.extras?.getString("path")
 val MediaItem.extraMime: String get() = mediaMetadata.extras?.getString("mime") ?: ""
+val MediaItem.extraExternalUri: String? get() = mediaMetadata.extras?.getString("externalUri")
+val MediaItem.extraDisplayName: String? get() = mediaMetadata.extras?.getString("displayName")
+val MediaItem.isExternal: Boolean get() = mediaMetadata.extras?.getBoolean("external", false) == true
 val MediaItem.extraSize: Long get() = mediaMetadata.extras?.getLong("size", 0L) ?: 0L

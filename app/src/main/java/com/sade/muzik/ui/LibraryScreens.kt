@@ -97,6 +97,7 @@ import com.sade.muzik.audio.ArtLoader
 import com.sade.muzik.audio.PlayerUi
 import com.sade.muzik.data.TrackEntity
 import com.sade.muzik.data.extraAlbumId
+import com.sade.muzik.data.extraExternalUri
 import com.sade.muzik.data.extraPath
 import com.sade.muzik.data.extraTrackId
 import com.sade.muzik.data.hasAudioPermission
@@ -347,11 +348,12 @@ fun ArtImage(
     albumId: Long,
     modifier: Modifier = Modifier,
     size: Int = 160,
-    corner: Dp = 8.dp
+    corner: Dp = 8.dp,
+    externalUri: String? = null
 ) {
     val ctx = LocalContext.current
-    val bmp by produceState<Bitmap?>(null, trackId, albumId, size) {
-        value = ArtLoader.load(ctx, trackId, albumId, size)
+    val bmp by produceState<Bitmap?>(null, trackId, albumId, size, externalUri) {
+        value = ArtLoader.load(ctx, trackId, albumId, size, externalUri)
     }
     Box(
         modifier
@@ -724,7 +726,10 @@ fun MiniPlayer(vm: AppViewModel, ui: PlayerUi, onOpen: () -> Unit) {
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ArtImage(item.extraTrackId, item.extraAlbumId, Modifier.size(44.dp), size = 120)
+                ArtImage(
+                    item.extraTrackId, item.extraAlbumId, Modifier.size(44.dp), size = 120,
+                    externalUri = item.extraExternalUri
+                )
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(item.currentTitle(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)

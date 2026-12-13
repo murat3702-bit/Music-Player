@@ -27,23 +27,32 @@ object ArtLoader {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    suspend fun load(ctx: Context, trackId: Long, albumId: Long, size: Int = 512): Bitmap? =
+    suspend fun load(
+        ctx: Context, trackId: Long, albumId: Long, size: Int = 512, externalUri: String? = null
+    ): Bitmap? =
         withContext(Dispatchers.IO) {
-            val key = (if (albumId > 0) "a$albumId" else "t$trackId") + "-$size"
+            // Harici dosyada kaynak doğrudan verilen URI'dir; kütüphane parçasında MediaStore URI'si
+            val srcUri: Uri? = externalUri?.let { Uri.parse(it) }
+                ?: if (trackId > 0) Items.trackUri(trackId) else null
+            val key = (when {
+                externalUri != null -> "x$externalUri"
+                albumId > 0 -> "a$albumId"
+                else -> "t$trackId"
+            }) + "-$size"
             cache.get(key)?.let { return@withContext it }
             var bmp: Bitmap? = null
 
-            if (trackId > 0 && Build.VERSION.SDK_INT >= 29) {
+            if (srcUri != null && Build.VERSION.SDK_INT >= 29) {
                 bmp = try {
-                    ctx.contentResolver.loadThumbnail(Items.trackUri(trackId), Size(size, size), null)
+                    ctx.contentResolver.loadThumbnail(srcUri, Size(size, size), null)
                 } catch (e: Throwable) {
                     null
                 }
             }
-            if (bmp == null && trackId > 0) {
+            if (bmp == null && srcUri != null) {
                 val r = MediaMetadataRetriever()
                 try {
-                    r.setDataSource(ctx, Items.trackUri(trackId))
+                    r.setDataSource(ctx, srcUri)
                     val data = r.embeddedPicture
                     if (data != null) bmp = decodeScaled(data, size)
                 } catch (e: Throwable) {
@@ -101,6 +110,10 @@ class ArtBitmapLoader(private val ctx: Context) : BitmapLoader {
     override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap>? {
         val ex = metadata.extras
         if (ex != null) {
+            val ext = ex.getString("externalUri")
+            if (ext != null) {
+                return scope.future { ArtLoader.load(ctx, -1L, -1L, 512, ext) ?: error("kapak yok") }
+            }
             val tid = ex.getLong("trackId", -1L)
             if (tid > 0) {
                 val aid = ex.getLong("albumId", -1L)

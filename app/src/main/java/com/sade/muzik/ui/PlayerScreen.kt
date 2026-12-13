@@ -78,6 +78,7 @@ import androidx.palette.graphics.Palette
 import com.sade.muzik.audio.ArtLoader
 import com.sade.muzik.audio.SleepTimer
 import com.sade.muzik.data.extraAlbumId
+import com.sade.muzik.data.extraExternalUri
 import com.sade.muzik.data.extraPath
 import com.sade.muzik.data.extraTrackId
 
@@ -103,9 +104,10 @@ fun PlayerScreen(vm: AppViewModel, onClose: () -> Unit) {
 
     val trackId = item?.extraTrackId ?: -1L
     val albumId = item?.extraAlbumId ?: -1L
-    val accent by produceState<Color?>(null, trackId, albumId) {
+    val externalUri = item?.extraExternalUri
+    val accent by produceState<Color?>(null, trackId, albumId, externalUri) {
         value = null
-        val bmp = ArtLoader.load(ctx, trackId, albumId, 256)
+        val bmp = ArtLoader.load(ctx, trackId, albumId, 256, externalUri)
         if (bmp != null) {
             val p = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 Palette.from(bmp).maximumColorCount(16).generate()
@@ -153,7 +155,8 @@ fun PlayerScreen(vm: AppViewModel, onClose: () -> Unit) {
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
                                     ) { showLyrics = true },
-                                    size = 800, corner = 20.dp
+                                    size = 800, corner = 20.dp,
+                                    externalUri = externalUri
                                 )
                             }
                         }
@@ -372,7 +375,10 @@ fun QueueSheet(vm: AppViewModel, ui: com.sade.muzik.audio.PlayerUi, onDismiss: (
                     Modifier.fillMaxWidth().clickable { vm.conn.playIndex(i) }.padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ArtImage(it.extraTrackId, it.extraAlbumId, Modifier.size(40.dp), size = 100, corner = 6.dp)
+                    ArtImage(
+                        it.extraTrackId, it.extraAlbumId, Modifier.size(40.dp), size = 100, corner = 6.dp,
+                        externalUri = it.extraExternalUri
+                    )
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
