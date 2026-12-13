@@ -27,6 +27,10 @@ android {
         versionCode = 4
         versionName = "1.02"
     }
+  // Sadece Türkçe (tr) kaynaklarını APK içine dahil et, diğer dilleri çıkar
+    androidResources {
+        localeFilters += listOf("tr")
+    }
 
     // Çıktı APK dosyasını sürüm numarasına göre isimlendir (SmsApp'teki gibi)
     applicationVariants.all {
