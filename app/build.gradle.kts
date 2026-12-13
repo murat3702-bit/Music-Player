@@ -1,10 +1,19 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+}
+
+// Yerel derlemeler için local.properties dosyasını oku (varsa)
+val localProperties = Properties().apply {
+    val localPropertiesFile = rootProject.file("local.properties")
+    if (localPropertiesFile.exists()) {
+        load(localPropertiesFile.inputStream())
+    }
 }
 
 android {
@@ -19,14 +28,39 @@ android {
         versionName = "1.0"
     }
 
+    signingConfigs {
+        create("release") {
+            // Önce GitHub Actions ortam değişkenlerine (System.getenv), yoksa local.properties'e bakar
+            val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+                ?: localProperties.getProperty("SIGNING_KEYSTORE_PATH")
+                ?: "release.jks"
+            
+            val keystoreFile = file(keystorePath)
+            if (keystoreFile.exists()) {
+                storeFile = keystoreFile
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+                    ?: localProperties.getProperty("SIGNING_STORE_PASSWORD")
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS")
+                    ?: localProperties.getProperty("SIGNING_KEY_ALIAS")
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+                    ?: localProperties.getProperty("SIGNING_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ""
         }
         release {
             isMinifyEnabled = false
-            // Kurulabilir APK için debug anahtarıyla imzalanır
-            signingConfig = signingConfigs.getByName("debug")
+            // Eğer release keystore tanımlıysa onunla, değilse hata vermemesi için debug ile imzalar
+            val releaseSigning = signingConfigs.getByName("release")
+            signingConfig = if (releaseSigning.storeFile?.exists() == true) {
+                releaseSigning
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
