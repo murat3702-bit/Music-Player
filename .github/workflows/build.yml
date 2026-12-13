@@ -1,48 +1,137 @@
-name: Build Release APK
+name: Build Signed Release APK
 
 on:
   push:
-    branches: [ main, master ]
-  pull_request:
+    branches: [ "main", "master" ]
+  schedule:
+    # Her gün gece 03:00'te (UTC) 24 saati geçmiş sürümleri kontrol edip siler
+    - cron: '0 3 * * *'
   workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
+    name: Build Signed APK and Clean Old Releases
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout
+      - name: Checkout repository
+        if: github.event_name != 'schedule'
         uses: actions/checkout@v5
+        with:
+          persist-credentials: true
+
+      - name: Sürümü hesapla ve güncelle
+        id: version
+        if: github.event_name != 'schedule'
+        run: |
+          FILE="app/build.gradle.kts"
+
+          # 1. versionCode değerini +1 artırır (2 -> 3 -> 4...)
+          CURRENT_CODE=$(grep -oE 'versionCode[[:space:]]*=[[:space:]]*[0-9]+' "$FILE" | grep -oE '[0-9]+' | head -n 1)
+          NEW_CODE=$(( ${CURRENT_CODE:-0} + 1 ))
+          sed -i -E "s/(versionCode[[:space:]]*=[[:space:]]*)[0-9]+/\1$NEW_CODE/" "$FILE"
+
+          # 2. versionName değerini +0.01 artırır (1.01 -> 1.02)
+          CURRENT_NAME=$(grep -oE 'versionName[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+(\.[0-9]+)?"' "$FILE" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+          if [ -z "$CURRENT_NAME" ]; then
+            echo "HATA: versionName bulunamadı!"
+            exit 1
+          fi
+
+          MAJOR=$(echo "$CURRENT_NAME" | cut -d'.' -f1)
+          MINOR=$(echo "$CURRENT_NAME" | cut -d'.' -f2)
+          MINOR=$((10#$MINOR + 1))
+          if [ "$MINOR" -gt 99 ]; then
+            MAJOR=$((MAJOR + 1))
+            MINOR=0
+          fi
+          NEW_NAME=$(printf "%d.%02d" "$MAJOR" "$MINOR")
+          sed -i -E "s/(versionName[[:space:]]*=[[:space:]]*\")[0-9]+\.[0-9]+(\.[0-9]+)?(\")/\1$NEW_NAME\3/" "$FILE"
+
+          echo "Yeni Sürüm -> versionCode: $NEW_CODE | versionName: $NEW_NAME"
+
+          git config user.name "GitHub Action"
+          git config user.email "action@github.com"
+          git add "$FILE"
+          git commit -m "chore: sürüm güncellendi v$NEW_NAME (code $NEW_CODE) [skip ci]" || true
+          git pull --rebase origin "${{ github.ref_name }}" || true
+          git push || true
+
+          echo "new_name=$NEW_NAME" >> "$GITHUB_OUTPUT"
 
       - name: JDK 17
+        if: github.event_name != 'schedule'
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Android SDK lisansları
+        if: github.event_name != 'schedule'
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
       - name: Gradle
+        if: github.event_name != 'schedule'
         uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.13'
+          cache-disabled: true
 
       - name: Keystore oluştur
+        if: github.event_name != 'schedule'
         env:
           KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
-        if: env.KEYSTORE_BASE64 != ''
-        run: echo "$KEYSTORE_BASE64" | base64 --decode > app/release.jks
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > app/release.jks
+          fi
 
       - name: Release APK derle
+        if: github.event_name != 'schedule'
         env:
           SIGNING_KEYSTORE_PATH: release.jks
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
           SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
-        run: gradle --no-daemon assembleRelease
+        run: gradle assembleRelease --no-daemon --no-build-cache
 
-      - name: Release APK yükle
-        uses: actions/upload-artifact@v6
+      - name: Release Signed APK (GitHub Releases)
+        if: github.event_name != 'schedule'
+        uses: softprops/action-gh-release@v2
         with:
-          name: SadeMuzik-release
-          path: app/build/outputs/apk/release/*.apk
+          tag_name: v${{ steps.version.outputs.new_name }}
+          name: SadeMuzik v${{ steps.version.outputs.new_name }}
+          files: app/build/outputs/apk/release/SadeMuzik-v${{ steps.version.outputs.new_name }}-release.apk
+          make_latest: true
+
+      - name: 24 Saatten Eski Sürümleri, Tag'leri ve Önbellekleri Temizle
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CUTOFF=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
+          LATEST_TAG=$(gh release view --repo "${{ github.repository }}" --json tagName --jq '.tagName' 2>/dev/null || echo "")
+          echo "Kesim tarihi (UTC): $CUTOFF"
+          echo "Korunan en güncel sürüm: $LATEST_TAG"
+
+          gh cache list --repo "${{ github.repository }}" --limit 100 --json id --jq '.[].id' | while read -r CACHE_ID; do
+            if [ -n "$CACHE_ID" ]; then
+              gh cache delete "$CACHE_ID" --repo "${{ github.repository }}"
+            fi
+          done
+
+          gh release list --repo "${{ github.repository }}" --limit 100 --json tagName,createdAt \
+            --jq ".[] | select(.createdAt < \"$CUTOFF\") | .tagName" | while read -r TAG; do
+              if [ -n "$TAG" ] && [ "$TAG" != "$LATEST_TAG" ]; then
+                echo "Siliniyor: $TAG"
+                gh release delete "$TAG" --repo "${{ github.repository }}" --yes --cleanup-tag
+              fi
+            done
