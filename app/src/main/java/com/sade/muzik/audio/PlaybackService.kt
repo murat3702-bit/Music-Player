@@ -1,0 +1,160 @@
+package com.sade.muzik.audio
+
+import android.app.PendingIntent
+import android.content.Intent
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaSession
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.sade.muzik.MusicApp
+import com.sade.muzik.data.Items
+import com.sade.muzik.data.MediaIds
+import com.sade.muzik.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.guava.future
+
+@UnstableApi
+class PlaybackService : MediaLibraryService() {
+
+    private lateinit var player: ExoPlayer
+    private var librarySession: MediaLibrarySession? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val app get() = application as MusicApp
+
+    override fun onCreate() {
+        super.onCreate()
+
+        // FFmpeg uzantısı: FLAC, ALAC, Opus, Vorbis, MP3, AAC vb. için öncelikli (PREFER)
+        val renderers = DefaultRenderersFactory(this)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
+
+        player = ExoPlayer.Builder(this, renderers)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                /* handleAudioFocus = */ true
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                app.eq.attach(audioSessionId)
+            }
+        })
+        app.eq.attach(player.audioSessionId)
+
+        SleepTimer.onExpire = { player.pause() }
+
+        val activityIntent = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        librarySession = MediaLibrarySession.Builder(this, player, LibraryCallback())
+            .setBitmapLoader(ArtBitmapLoader(this))
+            .setSessionActivity(activityIntent)
+            .build()
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
+        librarySession
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val p = librarySession?.player
+        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf()
+    }
+
+    override fun onDestroy() {
+        SleepTimer.onExpire = null
+        librarySession?.run {
+            player.release()
+            release()
+        }
+        librarySession = null
+        app.eq.release()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private inner class LibraryCallback : MediaLibrarySession.Callback {
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: MediaLibraryService.LibraryParams?
+        ): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(
+                LibraryResult.ofItem(Items.browsable(MediaIds.ROOT, "Müzik"), params)
+            )
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: MediaLibraryService.LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> = scope.future {
+            val all = app.repo.children(parentId)
+            val from = (page.toLong() * pageSize.toLong()).coerceAtMost(all.size.toLong()).toInt()
+            val to = (from.toLong() + pageSize.toLong()).coerceAtMost(all.size.toLong()).toInt()
+            LibraryResult.ofItemList(ImmutableList.copyOf(all.subList(from, to)), params)
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String
+        ): ListenableFuture<LibraryResult<MediaItem>> = scope.future {
+            val item = app.repo.itemFor(mediaId)
+            if (item != null) LibraryResult.ofItem(item, null)
+            else LibraryResult.ofError<MediaItem>(LibraryResult.RESULT_ERROR_BAD_VALUE)
+        }
+
+        override fun onAddMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>
+        ): ListenableFuture<MutableList<MediaItem>> = scope.future {
+            app.repo.resolve(mediaItems).toMutableList()
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
+            // Android Auto tek parça gönderir: bağlamındaki tüm listeyi kuyruğa yükle
+            if (mediaItems.size == 1 && mediaItems[0].localConfiguration == null) {
+                val expanded = app.repo.expandForPlayback(mediaItems[0])
+                if (expanded != null) {
+                    return@future MediaSession.MediaItemsWithStartPosition(
+                        expanded.first, expanded.second, C.TIME_UNSET
+                    )
+                }
+            }
+            MediaSession.MediaItemsWithStartPosition(
+                app.repo.resolve(mediaItems), startIndex, startPositionMs
+            )
+        }
+    }
+}

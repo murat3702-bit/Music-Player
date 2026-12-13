@@ -1,0 +1,225 @@
+package com.sade.muzik.audio
+
+import android.content.Context
+import android.media.audiofx.BassBoost
+import android.media.audiofx.Equalizer
+import android.media.audiofx.Virtualizer
+import android.util.Log
+import com.sade.muzik.data.PrefKeys
+import com.sade.muzik.data.dataStore
+import androidx.datastore.preferences.core.edit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.math.ln
+
+data class EqState(
+    val enabled: Boolean = false,
+    val preset: String = "Flat",
+    val levels: List<Int> = emptyList(),   // milibel
+    val freqsHz: List<Int> = emptyList(),
+    val minLevel: Int = -1500,
+    val maxLevel: Int = 1500,
+    val bass: Int = 0,                      // 0..1000
+    val virt: Int = 0,                      // 0..1000
+    val bassSupported: Boolean = false,
+    val virtSupported: Boolean = false
+)
+
+/**
+ * ExoPlayer'ın audioSessionId'sine bağlanan yerleşik Equalizer / BassBoost / Virtualizer yöneticisi.
+ * Tüm değişiklikler ana iş parçacığında yapılır ve DataStore'a kaydedilir.
+ */
+class EqualizerManager(private val ctx: Context, private val scope: CoroutineScope) {
+
+    companion object {
+        val PRESETS = listOf("Flat", "Pop", "Rock", "Jazz", "Klasik", "Bas", "Özel")
+
+        // 60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz noktaları için dB değerleri
+        private val CURVES: Map<String, IntArray> = mapOf(
+            "Flat" to intArrayOf(0, 0, 0, 0, 0),
+            "Pop" to intArrayOf(-1, 3, 4, 2, -1),
+            "Rock" to intArrayOf(5, 3, -1, 3, 5),
+            "Jazz" to intArrayOf(3, 0, -2, 2, 4),
+            "Klasik" to intArrayOf(3, 1, 0, 2, 3),
+            "Bas" to intArrayOf(7, 5, 1, 0, 0)
+        )
+        private val REF_HZ = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
+
+        private fun curveAt(freq: Float, pts: IntArray): Float {
+            if (freq <= REF_HZ[0]) return pts[0].toFloat()
+            if (freq >= REF_HZ[REF_HZ.size - 1]) return pts[pts.size - 1].toFloat()
+            for (i in 0 until REF_HZ.size - 1) {
+                if (freq <= REF_HZ[i + 1]) {
+                    val t = (ln(freq) - ln(REF_HZ[i])) / (ln(REF_HZ[i + 1]) - ln(REF_HZ[i]))
+                    return pts[i] + (pts[i + 1] - pts[i]) * t
+                }
+            }
+            return 0f
+        }
+    }
+
+    private val _state = MutableStateFlow(EqState())
+    val state: StateFlow<EqState> = _state.asStateFlow()
+
+    private var eq: Equalizer? = null
+    private var bassBoost: BassBoost? = null
+    private var virtualizer: Virtualizer? = null
+    private var savedLevels: List<Int> = emptyList()
+    private val loaded = CompletableDeferred<Unit>()
+
+    init {
+        scope.launch {
+            val p = ctx.dataStore.data.first()
+            savedLevels = p[PrefKeys.EQ_LEVELS]?.split(",")?.mapNotNull { it.toIntOrNull() } ?: emptyList()
+            _state.update {
+                it.copy(
+                    enabled = p[PrefKeys.EQ_ENABLED] ?: false,
+                    preset = p[PrefKeys.EQ_PRESET] ?: "Flat",
+                    bass = p[PrefKeys.EQ_BASS] ?: 0,
+                    virt = p[PrefKeys.EQ_VIRT] ?: 0
+                )
+            }
+            loaded.complete(Unit)
+        }
+    }
+
+    /** Player.Listener.onAudioSessionIdChanged / ilk oluşturma sırasında çağrılır. */
+    fun attach(sessionId: Int) {
+        scope.launch {
+            loaded.await()
+            doAttach(sessionId)
+        }
+    }
+
+    private fun doAttach(sessionId: Int) {
+        releaseEffects()
+        if (sessionId == 0) return
+        eq = try { Equalizer(0, sessionId) } catch (e: Throwable) { Log.w("EQ", "Equalizer yok", e); null }
+        bassBoost = try { BassBoost(0, sessionId) } catch (e: Throwable) { null }
+        virtualizer = try { Virtualizer(0, sessionId) } catch (e: Throwable) { null }
+
+        val e = eq
+        var freqs: List<Int> = emptyList()
+        var levels: List<Int> = emptyList()
+        var min = -1500
+        var max = 1500
+        if (e != null) {
+            val n = e.numberOfBands.toInt()
+            val range = e.bandLevelRange
+            min = range[0].toInt()
+            max = range[1].toInt()
+            freqs = (0 until n).map { e.getCenterFreq(it.toShort()) / 1000 }
+            val preset = _state.value.preset
+            levels = if (savedLevels.size == n) savedLevels
+            else levelsForPreset(if (preset == "Özel") "Flat" else preset, freqs, min, max)
+        }
+        _state.update {
+            it.copy(
+                freqsHz = freqs,
+                levels = levels,
+                minLevel = min,
+                maxLevel = max,
+                bassSupported = bassBoost?.strengthSupported == true,
+                virtSupported = virtualizer?.strengthSupported == true
+            )
+        }
+        applyAll()
+    }
+
+    private fun levelsForPreset(name: String, freqs: List<Int>, min: Int, max: Int): List<Int> {
+        val pts = CURVES[name] ?: CURVES.getValue("Flat")
+        return freqs.map { (curveAt(it.toFloat(), pts) * 100f).toInt().coerceIn(min, max) }
+    }
+
+    private fun applyAll() {
+        val s = _state.value
+        eq?.let { e ->
+            runCatching {
+                e.setEnabled(s.enabled)
+                s.levels.forEachIndexed { i, l -> e.setBandLevel(i.toShort(), l.toShort()) }
+            }
+        }
+        bassBoost?.let { b ->
+            runCatching {
+                if (b.strengthSupported) b.setStrength(s.bass.toShort())
+                b.setEnabled(s.enabled && s.bass > 0)
+            }
+        }
+        virtualizer?.let { v ->
+            runCatching {
+                if (v.strengthSupported) v.setStrength(s.virt.toShort())
+                v.setEnabled(s.enabled && s.virt > 0)
+            }
+        }
+    }
+
+    private fun persist() {
+        val s = _state.value
+        scope.launch {
+            ctx.dataStore.edit {
+                it[PrefKeys.EQ_ENABLED] = s.enabled
+                it[PrefKeys.EQ_PRESET] = s.preset
+                if (s.levels.isNotEmpty()) it[PrefKeys.EQ_LEVELS] = s.levels.joinToString(",")
+                it[PrefKeys.EQ_BASS] = s.bass
+                it[PrefKeys.EQ_VIRT] = s.virt
+            }
+        }
+    }
+
+    private fun commit() {
+        applyAll()
+        persist()
+    }
+
+    fun setEnabled(on: Boolean) {
+        _state.update { it.copy(enabled = on) }
+        commit()
+    }
+
+    fun setPreset(name: String) {
+        val s = _state.value
+        if (name == "Özel") {
+            _state.update { it.copy(preset = name) }
+        } else {
+            val lv = levelsForPreset(name, s.freqsHz, s.minLevel, s.maxLevel)
+            _state.update { it.copy(preset = name, levels = lv) }
+        }
+        commit()
+    }
+
+    fun setBand(index: Int, level: Int) {
+        val s = _state.value
+        if (index !in s.levels.indices) return
+        val lv = s.levels.toMutableList()
+        lv[index] = level.coerceIn(s.minLevel, s.maxLevel)
+        _state.update { it.copy(levels = lv, preset = "Özel") }
+        commit()
+    }
+
+    fun setBass(v: Int) {
+        _state.update { it.copy(bass = v.coerceIn(0, 1000)) }
+        commit()
+    }
+
+    fun setVirtualizer(v: Int) {
+        _state.update { it.copy(virt = v.coerceIn(0, 1000)) }
+        commit()
+    }
+
+    private fun releaseEffects() {
+        runCatching { eq?.release() }
+        runCatching { bassBoost?.release() }
+        runCatching { virtualizer?.release() }
+        eq = null
+        bassBoost = null
+        virtualizer = null
+    }
+
+    fun release() = releaseEffects()
+}

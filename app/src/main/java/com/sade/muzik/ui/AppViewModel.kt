@@ -1,0 +1,253 @@
+package com.sade.muzik.ui
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import com.sade.muzik.MusicApp
+import com.sade.muzik.audio.CodecInfo
+import com.sade.muzik.data.FavoriteEntity
+import com.sade.muzik.data.PlaylistEntity
+import com.sade.muzik.data.Repository
+import com.sade.muzik.data.TrackEntity
+import com.sade.muzik.data.extraMime
+import com.sade.muzik.data.extraPath
+import com.sade.muzik.data.extraSize
+import com.sade.muzik.data.extraTrackId
+import com.sade.muzik.data.toMediaItem
+import com.sade.muzik.lyrics.Lrc
+import com.sade.muzik.lyrics.LrcLine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.Collator
+import java.util.Locale
+import kotlin.random.Random
+
+data class AlbumItem(val id: Long, val name: String, val artist: String, val count: Int, val trackId: Long)
+data class ArtistItem(val name: String, val albumCount: Int, val trackCount: Int)
+data class FolderItem(val path: String, val name: String, val count: Int)
+data class Detail(val ctx: String, val title: String, val subtitle: String)
+
+sealed interface LyricsState {
+    data object Loading : LyricsState
+    data object None : LyricsState
+    data class Lines(val lines: List<LrcLine>) : LyricsState
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val musicApp = app as MusicApp
+    val repo = musicApp.repo
+    private val dao = repo.dao
+    val conn = musicApp.connection
+    val eq = musicApp.eq
+    private val prefs = musicApp.prefs
+    private val collator: Collator = Collator.getInstance(Locale.getDefault())
+
+    // ---- UI durumu ----
+    var showPlayer by mutableStateOf(false)
+    var showEq by mutableStateOf(false)
+    var detail by mutableStateOf<Detail?>(null)
+    var addToPlaylistTarget by mutableStateOf<String?>(null)
+
+    // ---- Ayarlar ----
+    val theme: StateFlow<String> = prefs.theme.stateIn(viewModelScope, SharingStarted.Eagerly, "system")
+    val sortKey: StateFlow<String> = prefs.sort.stateIn(viewModelScope, SharingStarted.Eagerly, "name")
+    val sortAsc: StateFlow<Boolean> = prefs.sortAsc.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val query = MutableStateFlow("")
+    val songFilter = MutableStateFlow("all") // all | fav | pl:<id>
+
+    // ---- Veri ----
+    val allTracks: StateFlow<List<TrackEntity>> =
+        dao.observeTracks().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val favorites: StateFlow<Set<String>> =
+        dao.observeFavoritePaths().map { it.toSet() }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+    val playlists: StateFlow<List<PlaylistEntity>> =
+        dao.observePlaylists().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val syncing: StateFlow<Boolean> = repo.syncing
+
+    private val baseSongs = songFilter.flatMapLatest { f ->
+        when {
+            f == "fav" -> combine(allTracks, favorites) { t, fv -> t.filter { it.path in fv } }
+            f.startsWith("pl:") -> dao.observePlaylistTracks(f.removePrefix("pl:").toLongOrNull() ?: -1L)
+            else -> allTracks
+        }
+    }
+
+    val songs: StateFlow<List<TrackEntity>> =
+        combine(baseSongs, query, sortKey, sortAsc) { list, q, key, asc ->
+            sortTracks(filterTracks(list, q), key, asc)
+        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val albums: StateFlow<List<AlbumItem>> = combine(allTracks, query) { list, q ->
+        list.groupBy { it.albumId }.values.map { l ->
+            val f = l.first()
+            AlbumItem(f.albumId, f.album, f.artist, l.size, f.id)
+        }.filter { q.isBlank() || it.name.contains(q, true) || it.artist.contains(q, true) }
+            .sortedWith { a, b -> collator.compare(a.name, b.name) }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val artists: StateFlow<List<ArtistItem>> = combine(allTracks, query) { list, q ->
+        list.groupBy { it.artist }.map { (name, l) ->
+            ArtistItem(name, l.map { it.albumId }.distinct().size, l.size)
+        }.filter { q.isBlank() || it.name.contains(q, true) }
+            .sortedWith { a, b -> collator.compare(a.name, b.name) }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val folders: StateFlow<List<FolderItem>> = combine(allTracks, query) { list, q ->
+        list.groupBy { it.folder }.map { (path, l) ->
+            FolderItem(path, path.substringAfterLast('/').ifBlank { "/" }, l.size)
+        }.filter { q.isBlank() || it.name.contains(q, true) || it.path.contains(q, true) }
+            .sortedWith { a, b -> collator.compare(a.name, b.name) }
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val detailTracks: StateFlow<List<TrackEntity>> = snapshotFlow { detail }
+        .flatMapLatest { d ->
+            if (d == null) flowOf(emptyList())
+            else allTracks.map { Repository.byContext(it, d.ctx) ?: emptyList() }
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    // ---- Şarkı sözü & codec etiketi ----
+    private val lyricsReload = MutableStateFlow(0)
+    val lyrics = MutableStateFlow<LyricsState>(LyricsState.None)
+    val codec = MutableStateFlow("")
+
+    init {
+        conn.connect()
+        viewModelScope.launch {
+            combine(conn.ui.map { it.item?.extraPath }.distinctUntilChanged(), lyricsReload) { p, _ -> p }
+                .collectLatest { path ->
+                    lyrics.value = LyricsState.Loading
+                    val l = Lrc.load(path)
+                    lyrics.value = if (l.isNullOrEmpty()) LyricsState.None else LyricsState.Lines(l)
+                }
+        }
+        viewModelScope.launch {
+            conn.ui.map { it.item }.distinctUntilChanged { a, b -> a?.mediaId == b?.mediaId }
+                .collectLatest { item ->
+                    codec.value = ""
+                    if (item != null && item.extraTrackId > 0) {
+                        codec.value = CodecInfo.label(
+                            getApplication<Application>(), item.extraTrackId, item.extraPath ?: "",
+                            item.extraMime, item.extraSize, item.mediaMetadata.durationMs ?: 0L
+                        )
+                    }
+                }
+        }
+    }
+
+    fun reloadLyrics() {
+        lyricsReload.value = lyricsReload.value + 1
+    }
+
+    private fun filterTracks(list: List<TrackEntity>, q: String): List<TrackEntity> =
+        if (q.isBlank()) list else list.filter {
+            it.title.contains(q, true) || it.artist.contains(q, true) || it.album.contains(q, true)
+        }
+
+    private fun sortTracks(list: List<TrackEntity>, key: String, asc: Boolean): List<TrackEntity> {
+        val cmp: Comparator<TrackEntity> = when (key) {
+            "date" -> compareBy { it.dateAdded }
+            "duration" -> compareBy { it.durationMs }
+            else -> Comparator { a, b -> collator.compare(a.title, b.title) }
+        }
+        return list.sortedWith(if (asc) cmp else cmp.reversed())
+    }
+
+    // ---- Eylemler ----
+    fun sync() {
+        viewModelScope.launch { repo.sync() }
+    }
+
+    fun setSort(key: String) {
+        val asc = if (key == sortKey.value) !sortAsc.value else true
+        viewModelScope.launch { prefs.setSort(key, asc) }
+    }
+
+    fun setTheme(mode: String) {
+        viewModelScope.launch { prefs.setTheme(mode) }
+    }
+
+    fun playFrom(list: List<TrackEntity>, index: Int, ctx: String = "songs") {
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.Default) { list.map { it.toMediaItem(ctx) } }
+            conn.playQueue(items, index)
+        }
+    }
+
+    fun shuffleAll(list: List<TrackEntity>, ctx: String = "songs") {
+        if (list.isEmpty()) return
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.Default) { list.map { it.toMediaItem(ctx) } }
+            conn.playQueue(items, Random.nextInt(items.size), shuffle = true)
+        }
+    }
+
+    fun playNext(t: TrackEntity) = conn.addNext(t.toMediaItem("songs"))
+    fun addToQueue(t: TrackEntity) = conn.addToQueue(t.toMediaItem("songs"))
+
+    fun toggleFavorite(path: String?) {
+        if (path == null) return
+        viewModelScope.launch {
+            if (path in favorites.value) dao.removeFavorite(path) else dao.addFavorite(FavoriteEntity(path))
+        }
+    }
+
+    fun createPlaylist(name: String, thenAdd: String?) {
+        val n = name.trim()
+        if (n.isEmpty()) return
+        viewModelScope.launch {
+            val id = dao.insertPlaylist(PlaylistEntity(name = n))
+            if (thenAdd != null) addToPlaylist(id, thenAdd)
+        }
+    }
+
+    fun addToPlaylist(playlistId: Long, path: String) {
+        viewModelScope.launch {
+            dao.insertPlaylistTrack(
+                com.sade.muzik.data.PlaylistTrackEntity(playlistId, path, dao.nextPosition(playlistId))
+            )
+        }
+    }
+
+    fun removeFromPlaylist(playlistId: Long, path: String) {
+        viewModelScope.launch { dao.removeFromPlaylist(playlistId, path) }
+    }
+
+    fun deletePlaylist(id: Long) {
+        viewModelScope.launch {
+            dao.deletePlaylist(id)
+            if (songFilter.value == "pl:$id") songFilter.value = "all"
+        }
+    }
+}
+
+fun MediaItem.currentTitle(): String = mediaMetadata.title?.toString() ?: ""
+fun MediaItem.currentArtist(): String = mediaMetadata.artist?.toString() ?: ""
+
+fun fmtTime(ms: Long): String {
+    val s = (ms / 1000).coerceAtLeast(0)
+    val m = s / 60
+    val h = m / 60
+    return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m % 60, s % 60)
+    else String.format(Locale.US, "%d:%02d", m, s % 60)
+}
