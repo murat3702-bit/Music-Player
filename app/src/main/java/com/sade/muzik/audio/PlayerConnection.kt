@@ -118,6 +118,16 @@ class PlayerConnection(private val appCtx: Context) {
         c.play()
     }
 
+    /** Seçili klasörler dışında kalan parçaları çalma sırasından çıkarır. */
+    fun pruneQueue(allowedPaths: Set<String>) {
+        val c = controller ?: return
+        if (!c.isConnected) return
+        for (i in c.mediaItemCount - 1 downTo 0) {
+            val p = c.getMediaItemAt(i).mediaMetadata.extras?.getString("path")
+            if (p == null || p !in allowedPaths) c.removeMediaItem(i)
+        }
+    }
+
     fun togglePlay() = withController { c -> if (c.isPlaying) c.pause() else c.play() }
     fun next() = withController { it.seekToNext() }
     fun previous() = withController { it.seekToPrevious() }

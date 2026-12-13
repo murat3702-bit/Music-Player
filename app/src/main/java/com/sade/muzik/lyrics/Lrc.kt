@@ -17,15 +17,12 @@ object Lrc {
         val out = ArrayList<LrcLine>()
         var offset = 0L
         for (raw in text.lines()) {
-            val line = raw.trim().removePrefix("\uFEFF")
+            val line = raw.trim().removePrefix("﻿")
             if (line.isEmpty()) continue
-            
-            val offsetMatch = OFFSET.find(line)
-            if (offsetMatch != null) {
-                offset = offsetMatch.groupValues[1].toLongOrNull() ?: 0L
+            OFFSET.find(line)?.let {
+                offset = it.groupValues[1].toLongOrNull() ?: 0L
                 continue
             }
-            
             val matches = TIME.findAll(line).toList()
             if (matches.isEmpty()) continue
             val content = line.substring(matches.last().range.last + 1).trim()

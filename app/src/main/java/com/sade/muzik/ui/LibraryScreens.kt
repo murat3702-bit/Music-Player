@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.AlertDialog
@@ -143,9 +144,27 @@ fun Root(vm: AppViewModel) {
 
 @Composable
 fun MainScaffold(vm: AppViewModel) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableStateOf("songs") }
     val ui by vm.conn.ui.collectAsStateWithLifecycle()
     val detail = vm.detail
+    val scanFolders by vm.scanFolders.collectAsStateWithLifecycle()
+    val showAlbums by vm.showAlbumsTab.collectAsStateWithLifecycle()
+    val showArtists by vm.showArtistsTab.collectAsStateWithLifecycle()
+    val showFolders by vm.showFoldersTab.collectAsStateWithLifecycle()
+
+    // Görünür sekmeler: Şarkılar her zaman var
+    val visibleTabs = buildList {
+        add(Triple("songs", "Şarkılar", Icons.Rounded.MusicNote))
+        if (showAlbums) add(Triple("albums", "Albümler", Icons.Rounded.Album))
+        if (showArtists) add(Triple("artists", "Sanatçılar", Icons.Rounded.Person))
+        if (showFolders) add(Triple("folders", "Klasörler", Icons.Rounded.Folder))
+    }
+    // Aktif sekme gizlenirse Şarkılar'a geç
+    androidx.compose.runtime.LaunchedEffect(visibleTabs.map { it.first }, tab) {
+        if (visibleTabs.none { it.first == tab }) tab = "songs"
+    }
+    val noFolders = scanFolders != null && scanFolders!!.isEmpty()
+    androidx.compose.runtime.LaunchedEffect(noFolders) { if (noFolders) vm.detail = null }
 
     BackHandler(enabled = detail != null) { vm.detail = null }
 
@@ -194,16 +213,10 @@ fun MainScaffold(vm: AppViewModel) {
                 Column {
                     if (ui.item != null) MiniPlayer(vm, ui) { vm.showPlayer = true }
                     NavigationBar {
-                        val tabs = listOf(
-                            "Şarkılar" to Icons.Rounded.MusicNote,
-                            "Albümler" to Icons.Rounded.Album,
-                            "Sanatçılar" to Icons.Rounded.Person,
-                            "Klasörler" to Icons.Rounded.Folder
-                        )
-                        tabs.forEachIndexed { i, (label, icon) ->
+                        visibleTabs.forEach { (id, label, icon) ->
                             NavigationBarItem(
-                                selected = tab == i && detail == null,
-                                onClick = { tab = i; vm.detail = null },
+                                selected = tab == id && detail == null,
+                                onClick = { tab = id; vm.detail = null },
                                 icon = { Icon(icon, contentDescription = label) },
                                 label = { Text(label) }
                             )
@@ -213,14 +226,18 @@ fun MainScaffold(vm: AppViewModel) {
             }
         ) { pad ->
             Box(Modifier.padding(pad).fillMaxSize()) {
-                if (detail != null) {
+                if (scanFolders == null) {
+                    // klasör listesi yükleniyor
+                } else if (noFolders) {
+                    NoFoldersScreen(vm)
+                } else if (detail != null) {
                     DetailContent(vm, ui, detail)
                 } else {
                     when (tab) {
-                        0 -> SongsTab(vm, ui)
-                        1 -> AlbumsTab(vm)
-                        2 -> ArtistsTab(vm)
-                        else -> FoldersTab(vm)
+                        "albums" -> AlbumsTab(vm)
+                        "artists" -> ArtistsTab(vm)
+                        "folders" -> FoldersTab(vm)
+                        else -> SongsTab(vm, ui)
                     }
                 }
             }
@@ -235,6 +252,7 @@ fun MainScaffold(vm: AppViewModel) {
         }
 
         if (vm.showEq) EqScreen(vm, onClose = { vm.showEq = false })
+        if (vm.showSettings) SettingsScreen(vm, onClose = { vm.showSettings = false })
 
         val target = vm.addToPlaylistTarget
         if (target != null) AddToPlaylistDialog(vm, target) { vm.addToPlaylistTarget = null }
@@ -311,17 +329,11 @@ fun LibraryTopBar(vm: AppViewModel) {
                         leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
                         onClick = { vm.sync(); moreMenu = false }
                     )
-                    listOf(
-                        "system" to "Tema: Sistem",
-                        "light" to "Tema: Açık",
-                        "dark" to "Tema: Koyu",
-                        "amoled" to "Tema: Saf Siyah (AMOLED)"
-                    ).forEach { (k, label) ->
-                        DropdownMenuItem(
-                            text = { Text(label) },
-                            onClick = { vm.setTheme(k); moreMenu = false }
-                        )
-                    }
+                    DropdownMenuItem(
+                        text = { Text("Ayarlar") },
+                        leadingIcon = { Icon(Icons.Rounded.Settings, null) },
+                        onClick = { vm.showSettings = true; moreMenu = false }
+                    )
                 }
             }
         }

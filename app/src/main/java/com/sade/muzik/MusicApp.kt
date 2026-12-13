@@ -27,8 +27,8 @@ class MusicApp : Application() {
     override fun onCreate() {
         super.onCreate()
         db = MusicDb.build(this)
-        repo = Repository(this, db)
         prefs = Prefs(this)
+        repo = Repository(this, db, prefs)
         eq = EqualizerManager(this, appScope)
         connection = PlayerConnection(this)
         repo.startObserving(appScope)

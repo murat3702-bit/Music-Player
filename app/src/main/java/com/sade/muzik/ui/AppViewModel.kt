@@ -1,6 +1,12 @@
 package com.sade.muzik.ui
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import com.sade.muzik.data.ScanFolder
+import com.sade.muzik.data.scanFolderOf
+import com.sade.muzik.data.treeUriToPath
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -66,6 +72,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var showEq by mutableStateOf(false)
     var detail by mutableStateOf<Detail?>(null)
     var addToPlaylistTarget by mutableStateOf<String?>(null)
+    var showSettings by mutableStateOf(false)
+
+    // ---- Taranacak klasörler ----
+    /** null = henüz yüklenmedi (boş ekran gösterme). */
+    val scanFolders: StateFlow<List<ScanFolder>?> = prefs.folderUris
+        .map { set -> set.map { scanFolderOf(it) }.sortedBy { it.label.lowercase() } }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val includeSub: StateFlow<Boolean> = prefs.includeSub.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    // ---- Sekme görünürlüğü ----
+    val showAlbumsTab: StateFlow<Boolean> = prefs.tabAlbums.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val showArtistsTab: StateFlow<Boolean> = prefs.tabArtists.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val showFoldersTab: StateFlow<Boolean> = prefs.tabFolders.stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     // ---- Ayarlar ----
     val theme: StateFlow<String> = prefs.theme.stateIn(viewModelScope, SharingStarted.Eagerly, "system")
@@ -133,6 +153,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         conn.connect()
+        // Kütüphane değiştikçe (klasör ekleme/çıkarma, yenileme) çalma sırasını seçili klasörlerle sınırla
+        viewModelScope.launch {
+            dao.observeTracks().map { l -> l.map { it.path }.toSet() }
+                .distinctUntilChanged()
+                .collectLatest { allowed -> conn.pruneQueue(allowed) }
+        }
         viewModelScope.launch {
             combine(conn.ui.map { it.item?.extraPath }.distinctUntilChanged(), lyricsReload) { p, _ -> p }
                 .collectLatest { path ->
@@ -181,6 +207,47 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun setSort(key: String) {
         val asc = if (key == sortKey.value) !sortAsc.value else true
         viewModelScope.launch { prefs.setSort(key, asc) }
+    }
+
+    /** Seçilen klasörü kalıcı izinle kaydeder. Başarılıysa true döner. */
+    fun addFolder(uri: Uri): Boolean {
+        val app = getApplication<Application>()
+        if (treeUriToPath(uri) == null) {
+            Toast.makeText(app, "Bu konum desteklenmiyor. Dahili depolama veya SD kart içinden bir klasör seçin.", Toast.LENGTH_LONG).show()
+            return false
+        }
+        runCatching {
+            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        viewModelScope.launch {
+            prefs.addFolder(uri.toString())
+            repo.sync()
+        }
+        return true
+    }
+
+    fun removeFolder(f: ScanFolder) {
+        val app = getApplication<Application>()
+        runCatching {
+            app.contentResolver.releasePersistableUriPermission(
+                Uri.parse(f.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+        viewModelScope.launch {
+            prefs.removeFolder(f.uri)
+            repo.sync()
+        }
+    }
+
+    fun setIncludeSub(value: Boolean) {
+        viewModelScope.launch {
+            prefs.setIncludeSub(value)
+            repo.sync()
+        }
+    }
+
+    fun setTabVisible(which: String, visible: Boolean) {
+        viewModelScope.launch { prefs.setTabVisible(which, visible) }
     }
 
     fun setTheme(mode: String) {

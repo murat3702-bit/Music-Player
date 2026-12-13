@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.database.ContentObserver
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -17,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -37,7 +39,7 @@ fun hasAudioPermission(ctx: Context): Boolean {
     return ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED
 }
 
-class Repository(private val app: Context, val db: MusicDb) {
+class Repository(private val app: Context, val db: MusicDb, private val prefs: Prefs) {
     val dao: MusicDao = db.dao()
 
     private val syncMutex = Mutex()
@@ -52,7 +54,12 @@ class Repository(private val app: Context, val db: MusicDb) {
         syncMutex.withLock {
             _syncing.value = true
             try {
-                val list = withContext(Dispatchers.IO) { queryMediaStore() }
+                val uris = prefs.folderUris.first()
+                val sub = prefs.includeSub.first()
+                val roots = uris.mapNotNull { treeUriToPath(Uri.parse(it)) }.distinct()
+                // Klasör seçilmediyse hiçbir şey taranmaz; kütüphane boşaltılır.
+                val list = if (roots.isEmpty()) emptyList()
+                else withContext(Dispatchers.IO) { queryMediaStore(roots, sub) }
                 dao.replaceTracks(list)
             } catch (e: Exception) {
                 Log.e("Repository", "sync failed", e)
@@ -62,7 +69,11 @@ class Repository(private val app: Context, val db: MusicDb) {
         }
     }
 
-    private fun queryMediaStore(): List<TrackEntity> {
+    private fun escapeLike(s: String): String =
+        s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    /** Yalnızca [roots] altındaki (alt klasörler açıksa onlar dahil) ses dosyalarını döndürür. */
+    private fun queryMediaStore(roots: List<String>, includeSub: Boolean): List<TrackEntity> {
         val out = ArrayList<TrackEntity>()
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
@@ -77,12 +88,19 @@ class Repository(private val app: Context, val db: MusicDb) {
             MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.TRACK
         )
+        // Sorgu seviyesinde sınırlama (LIKE büyük/küçük harf duyarsızdır; aşağıda tam eşleşme ile doğrulanır)
+        val where = StringBuilder("${MediaStore.Audio.Media.IS_MUSIC} != 0 AND (")
+        val args = ArrayList<String>()
+        roots.forEachIndexed { i, r ->
+            if (i > 0) where.append(" OR ")
+            where.append("${MediaStore.Audio.Media.DATA} LIKE ? ESCAPE '\\'")
+            args.add(escapeLike(r.trimEnd('/')) + "/%")
+        }
+        where.append(")")
+        val normRoots = roots.map { it.trimEnd('/') }
+
         app.contentResolver.query(
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            "${MediaStore.Audio.Media.IS_MUSIC} != 0",
-            null,
-            null
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, projection, where.toString(), args.toTypedArray(), null
         )?.use { c ->
             val iId = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
             val iTitle = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
@@ -97,7 +115,13 @@ class Repository(private val app: Context, val db: MusicDb) {
             val iTrack = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
-                val path = c.getString(iData) ?: "content://media/external/audio/media/$id"
+                val rawPath = c.getString(iData) ?: continue
+                val parent = File(rawPath).parent ?: continue
+                val allowed = normRoots.any { r ->
+                    if (includeSub) parent == r || parent.startsWith("$r/") else parent == r
+                }
+                if (!allowed) continue
+                val path = rawPath
                 val file = File(path)
                 val title = c.getString(iTitle)?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
                 val artist = c.getString(iArtist).clean("Bilinmeyen sanatçı")
