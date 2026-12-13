@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
@@ -76,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.palette.graphics.Palette
 import com.sade.muzik.audio.ArtLoader
+import com.sade.muzik.audio.OutputSwitcher
 import com.sade.muzik.audio.SleepTimer
 import com.sade.muzik.data.extraAlbumId
 import com.sade.muzik.data.extraExternalUri
@@ -134,6 +136,9 @@ fun PlayerScreen(vm: AppViewModel, onClose: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     Text("Şimdi çalıyor", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { OutputSwitcher.show(ctx) }) {
+                        Icon(Icons.Rounded.Cast, contentDescription = "Yayınla / Çıkış seç")
+                    }
                     IconButton(onClick = { vm.showEq = true }) {
                         Icon(Icons.Rounded.Equalizer, contentDescription = "Ekolayzır")
                     }

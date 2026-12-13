@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Equalizer
@@ -95,6 +96,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sade.muzik.audio.ArtLoader
+import com.sade.muzik.audio.OutputSwitcher
 import com.sade.muzik.audio.PlayerUi
 import com.sade.muzik.data.TrackEntity
 import com.sade.muzik.data.extraAlbumId
@@ -269,6 +271,7 @@ fun LibraryTopBar(vm: AppViewModel) {
     val syncing by vm.syncing.collectAsStateWithLifecycle()
     var sortMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
+    val menuCtx = LocalContext.current
     val hostActivity = run {
         var c: android.content.Context? = LocalContext.current
         while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
@@ -335,6 +338,11 @@ fun LibraryTopBar(vm: AppViewModel) {
                         text = { Text("Kütüphaneyi yenile") },
                         leadingIcon = { Icon(Icons.Rounded.Refresh, null) },
                         onClick = { vm.sync(); moreMenu = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Yayınla / Çıkış seç") },
+                        leadingIcon = { Icon(Icons.Rounded.Cast, null) },
+                        onClick = { moreMenu = false; OutputSwitcher.show(menuCtx) }
                     )
                     DropdownMenuItem(
                         text = { Text("Ayarlar") },
