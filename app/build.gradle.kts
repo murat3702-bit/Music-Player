@@ -24,8 +24,8 @@ android {
         applicationId = "com.sade.muzik"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.01"
+        versionCode = 4
+        versionName = "1.02"
     }
 
     // Çıktı APK dosyasını sürüm numarasına göre isimlendir (SmsApp'teki gibi)
