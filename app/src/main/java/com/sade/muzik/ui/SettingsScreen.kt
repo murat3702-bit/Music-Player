@@ -117,6 +117,7 @@ fun SettingsScreen(vm: AppViewModel, onClose: () -> Unit) {
     val showArtists by vm.showArtistsTab.collectAsStateWithLifecycle()
     val showFolders by vm.showFoldersTab.collectAsStateWithLifecycle()
     val theme by vm.theme.collectAsStateWithLifecycle()
+    val eqState by vm.eq.state.collectAsStateWithLifecycle()
     val pick = rememberFolderPicker(vm)
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -186,6 +187,15 @@ fun SettingsScreen(vm: AppViewModel, onClose: () -> Unit) {
                 SwitchRow("Albümler", null, showAlbums) { vm.setTabVisible("albums", it) }
                 SwitchRow("Sanatçılar", null, showArtists) { vm.setTabVisible("artists", it) }
                 SwitchRow("Klasörler", null, showFolders) { vm.setTabVisible("folders", it) }
+
+                HorizontalDivider(Modifier.padding(top = 12.dp))
+                SectionTitle("Ses")
+                SwitchRow(
+                    title = "Ses yüksekliğini eşitle",
+                    subtitle = "Sessiz kayıtları yükselterek parçalar arası ses farkını azaltır.",
+                    checked = eqState.loudness,
+                    onChange = { vm.eq.setLoudnessEqualizer(it) }
+                )
 
                 HorizontalDivider(Modifier.padding(top = 12.dp))
                 SectionTitle("Tema")

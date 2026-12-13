@@ -3,6 +3,7 @@ package com.sade.muzik.audio
 import android.content.Context
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
 import android.util.Log
 import com.sade.muzik.data.PrefKeys
@@ -28,16 +29,20 @@ data class EqState(
     val bass: Int = 0,                      // 0..1000
     val virt: Int = 0,                      // 0..1000
     val bassSupported: Boolean = false,
-    val virtSupported: Boolean = false
+    val virtSupported: Boolean = false,
+    val loudness: Boolean = false           // "Ses yüksekliğini eşitle"
 )
 
 /**
- * ExoPlayer'ın audioSessionId'sine bağlanan yerleşik Equalizer / BassBoost / Virtualizer yöneticisi.
+ * ExoPlayer'ın audioSessionId'sine bağlanan yerleşik Equalizer / BassBoost / Virtualizer / LoudnessEnhancer yöneticisi.
  * Tüm değişiklikler ana iş parçacığında yapılır ve DataStore'a kaydedilir.
  */
 class EqualizerManager(private val ctx: Context, private val scope: CoroutineScope) {
 
     companion object {
+        /** +5 dB: sessiz kayıtları yükseltir, yüksek kayıtlarda kırpılma riskini düşük tutar. */
+        const val LOUDNESS_GAIN_MB = 500
+
         val PRESETS = listOf("Flat", "Pop", "Rock", "Jazz", "Klasik", "Bas", "Özel")
 
         // 60 Hz, 230 Hz, 910 Hz, 3.6 kHz, 14 kHz noktaları için dB değerleri
@@ -70,6 +75,8 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
     private var eq: Equalizer? = null
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var sessionId: Int = 0
     private var savedLevels: List<Int> = emptyList()
     private val loaded = CompletableDeferred<Unit>()
 
@@ -82,7 +89,8 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
                     enabled = p[PrefKeys.EQ_ENABLED] ?: false,
                     preset = p[PrefKeys.EQ_PRESET] ?: "Flat",
                     bass = p[PrefKeys.EQ_BASS] ?: 0,
-                    virt = p[PrefKeys.EQ_VIRT] ?: 0
+                    virt = p[PrefKeys.EQ_VIRT] ?: 0,
+                    loudness = p[PrefKeys.LOUDNESS_EQ] ?: false
                 )
             }
             loaded.complete(Unit)
@@ -99,6 +107,7 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
 
     private fun doAttach(sessionId: Int) {
         releaseEffects()
+        this.sessionId = sessionId
         if (sessionId == 0) return
         eq = try { Equalizer(0, sessionId) } catch (e: Throwable) { Log.w("EQ", "Equalizer yok", e); null }
         bassBoost = try { BassBoost(0, sessionId) } catch (e: Throwable) { null }
@@ -157,6 +166,40 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
                 v.setEnabled(s.enabled && s.virt > 0)
             }
         }
+        applyLoudness()
+    }
+
+    /**
+     * Ses yüksekliğini eşitleme. Açıkken LoudnessEnhancer oluşturulup sabit, dengeli bir kazanç uygulanır;
+     * kapalıyken devre dışı bırakılır ve kaynak serbest bırakılır. Ekolayzır ayarlarından bağımsızdır.
+     */
+    private fun applyLoudness() {
+        if (_state.value.loudness && sessionId != 0) {
+            if (loudnessEnhancer == null) {
+                loudnessEnhancer = try {
+                    LoudnessEnhancer(sessionId)
+                } catch (e: Throwable) {
+                    Log.w("EQ", "LoudnessEnhancer yok", e)
+                    null
+                }
+            }
+            loudnessEnhancer?.let { le ->
+                runCatching {
+                    le.setTargetGain(LOUDNESS_GAIN_MB)
+                    le.setEnabled(true)
+                }
+            }
+        } else {
+            releaseLoudness()
+        }
+    }
+
+    private fun releaseLoudness() {
+        loudnessEnhancer?.let { le ->
+            runCatching { le.setEnabled(false) }
+            runCatching { le.release() }
+        }
+        loudnessEnhancer = null
     }
 
     private fun persist() {
@@ -168,6 +211,7 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
                 if (s.levels.isNotEmpty()) it[PrefKeys.EQ_LEVELS] = s.levels.joinToString(",")
                 it[PrefKeys.EQ_BASS] = s.bass
                 it[PrefKeys.EQ_VIRT] = s.virt
+                it[PrefKeys.LOUDNESS_EQ] = s.loudness
             }
         }
     }
@@ -202,6 +246,11 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
         commit()
     }
 
+    fun setLoudnessEqualizer(on: Boolean) {
+        _state.update { it.copy(loudness = on) }
+        commit()
+    }
+
     fun setBass(v: Int) {
         _state.update { it.copy(bass = v.coerceIn(0, 1000)) }
         commit()
@@ -216,6 +265,7 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
         runCatching { eq?.release() }
         runCatching { bassBoost?.release() }
         runCatching { virtualizer?.release() }
+        releaseLoudness()
         eq = null
         bassBoost = null
         virtualizer = null

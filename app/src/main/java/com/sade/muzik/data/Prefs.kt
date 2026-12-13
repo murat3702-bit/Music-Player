@@ -26,6 +26,7 @@ object PrefKeys {
     val EQ_LEVELS = stringPreferencesKey("eq_levels")
     val EQ_BASS = intPreferencesKey("eq_bass")
     val EQ_VIRT = intPreferencesKey("eq_virt")
+    val LOUDNESS_EQ = booleanPreferencesKey("loudness_eq")
 
     // Taranacak klasörler (SAF ağaç URI'leri)
     val SCAN_FOLDERS = stringSetPreferencesKey("scan_folders")
