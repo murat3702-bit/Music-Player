@@ -28,6 +28,14 @@ android {
         versionName = "1.0.1"
     }
 
+    // Çıktı APK dosyasını sürüm numarasına göre isimlendir (SmsApp'teki gibi)
+    applicationVariants.all {
+        outputs.all {
+            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
+                "SadeMuzik-v${defaultConfig.versionName}-${buildType.name}.apk"
+        }
+    }
+
     signingConfigs {
         create("release") {
             // Önce GitHub Actions ortam değişkenlerine (System.getenv), yoksa local.properties'e bakar
@@ -54,6 +62,10 @@ android {
         }
         release {
             isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             // Eğer release keystore tanımlıysa onunla, değilse hata vermemesi için debug ile imzalar
             val releaseSigning = signingConfigs.getByName("release")
             signingConfig = if (releaseSigning.storeFile?.exists() == true) {
@@ -71,6 +83,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     lint {
@@ -89,6 +102,17 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
     }
+}
+
+// Eski derleme çıktılarını ve APK önbelleğini temizleyen görev
+tasks.register<Delete>("cleanApkCache") {
+    delete(layout.buildDirectory.dir("outputs/apk"))
+    delete(layout.buildDirectory.dir("intermediates"))
+}
+
+// Her release derlemesinden önce eski APK önbelleğini temizle
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    dependsOn("cleanApkCache")
 }
 
 dependencies {
