@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
@@ -268,6 +269,11 @@ fun LibraryTopBar(vm: AppViewModel) {
     val syncing by vm.syncing.collectAsStateWithLifecycle()
     var sortMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
+    val hostActivity = run {
+        var c: android.content.Context? = LocalContext.current
+        while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
+        c as? android.app.Activity
+    }
 
     Column(Modifier.fillMaxWidth().statusBarsPadding()) {
         Row(
@@ -334,6 +340,14 @@ fun LibraryTopBar(vm: AppViewModel) {
                         text = { Text("Ayarlar") },
                         leadingIcon = { Icon(Icons.Rounded.Settings, null) },
                         onClick = { vm.showSettings = true; moreMenu = false }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Uygulamayı Kapat") },
+                        leadingIcon = { Icon(Icons.Rounded.PowerSettingsNew, null) },
+                        onClick = {
+                            moreMenu = false
+                            hostActivity?.let { vm.exitApp(it) }
+                        }
                     )
                 }
             }

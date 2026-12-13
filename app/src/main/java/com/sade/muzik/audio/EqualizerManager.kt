@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.ln
+import kotlin.math.log10
+import kotlin.math.pow
 
 data class EqState(
     val enabled: Boolean = false,
@@ -40,8 +42,10 @@ data class EqState(
 class EqualizerManager(private val ctx: Context, private val scope: CoroutineScope) {
 
     companion object {
-        /** +5 dB: sessiz kayıtları yükseltir, yüksek kayıtlarda kırpılma riskini düşük tutar. */
-        const val LOUDNESS_GAIN_MB = 500
+        /** ReplayGain referansı (-18 LUFS) üzerine eklenen ön yükseltme; etiketsiz parçalara da uygulanır. */
+        const val PREAMP_DB = 3f
+        const val MIN_GAIN_DB = -15f
+        const val MAX_GAIN_DB = 12f
 
         val PRESETS = listOf("Flat", "Pop", "Rock", "Jazz", "Klasik", "Bas", "Özel")
 
@@ -77,6 +81,9 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
     private var virtualizer: Virtualizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var sessionId: Int = 0
+    private var rgDb: Float? = null
+    private var rgPeak: Float? = null
+    private var volumeSink: ((Float) -> Unit)? = null
     private var savedLevels: List<Int> = emptyList()
     private val loaded = CompletableDeferred<Unit>()
 
@@ -169,12 +176,43 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
         applyLoudness()
     }
 
+    /** Servis, ExoPlayer'ın çıkış sesini (0..1) buradan ayarlatır. Null verilirse bağlantı kesilir. */
+    fun bindVolume(sink: ((Float) -> Unit)?) {
+        volumeSink = sink
+        if (sink != null) applyLoudness()
+    }
+
+    /** Çalan parçanın ReplayGain bilgisi (etiket yoksa null). Parça değiştikçe servis çağırır. */
+    fun setReplayGain(info: ReplayGainInfo?) {
+        rgDb = info?.gainDb
+        rgPeak = info?.peak
+        applyLoudness()
+    }
+
     /**
-     * Ses yüksekliğini eşitleme. Açıkken LoudnessEnhancer oluşturulup sabit, dengeli bir kazanç uygulanır;
-     * kapalıyken devre dışı bırakılır ve kaynak serbest bırakılır. Ekolayzır ayarlarından bağımsızdır.
+     * Ses yüksekliğini eşitleme (parça başına). Hedef kazanç = ReplayGain (yoksa 0 dB) + ön yükseltme.
+     * Tepe değeri biliniyorsa kırpılmayı önleyecek şekilde sınırlanır.
+     *  - Kazanç pozitifse: LoudnessEnhancer ile yükseltilir (oynatıcı sesi 1.0).
+     *  - Kazanç negatifse: oynatıcı sesi düşürülür, LoudnessEnhancer serbest bırakılır.
+     * Kapalıyken efekt devre dışı bırakılıp kaynağı temizlenir ve ses 1.0'a döner.
+     * Ekolayzır ayarlarından bağımsızdır.
      */
     private fun applyLoudness() {
-        if (_state.value.loudness && sessionId != 0) {
+        if (!_state.value.loudness) {
+            releaseLoudness()
+            volumeSink?.invoke(1f)
+            return
+        }
+        var db = (rgDb ?: 0f) + PREAMP_DB
+        val peak = rgPeak
+        if (db > 0f && peak != null && peak > 0f) {
+            db = minOf(db, (-20.0 * log10(peak.toDouble())).toFloat())
+        }
+        db = db.coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
+
+        if (db >= 0.05f) {
+            volumeSink?.invoke(1f)
+            if (sessionId == 0) return
             if (loudnessEnhancer == null) {
                 loudnessEnhancer = try {
                     LoudnessEnhancer(sessionId)
@@ -185,12 +223,13 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
             }
             loudnessEnhancer?.let { le ->
                 runCatching {
-                    le.setTargetGain(LOUDNESS_GAIN_MB)
+                    le.setTargetGain((db * 100f).toInt())
                     le.setEnabled(true)
                 }
             }
         } else {
             releaseLoudness()
+            volumeSink?.invoke(10.0.pow((db / 20f).toDouble()).toFloat().coerceIn(0f, 1f))
         }
     }
 

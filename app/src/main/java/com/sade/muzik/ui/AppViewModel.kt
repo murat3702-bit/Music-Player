@@ -199,6 +199,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Oynatmayı ve medya servisini tamamen kapatır, ardından uygulamayı görev listesinden kaldırır. */
+    fun exitApp(activity: android.app.Activity) {
+        viewModelScope.launch {
+            showPlayer = false
+            showEq = false
+            showSettings = false
+            conn.exitPlayback()
+            activity.finishAndRemoveTask()
+        }
+    }
+
     fun reloadLyrics() {
         lyricsReload.value = lyricsReload.value + 1
     }

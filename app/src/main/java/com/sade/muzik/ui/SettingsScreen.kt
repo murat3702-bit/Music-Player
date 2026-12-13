@@ -192,7 +192,7 @@ fun SettingsScreen(vm: AppViewModel, onClose: () -> Unit) {
                 SectionTitle("Ses")
                 SwitchRow(
                     title = "Ses yüksekliğini eşitle",
-                    subtitle = "Sessiz kayıtları yükselterek parçalar arası ses farkını azaltır.",
+                    subtitle = "ReplayGain etiketi olan parçalar parça başına dengelenir; etiketsiz parçalara sabit +3 dB uygulanır.",
                     checked = eqState.loudness,
                     onChange = { vm.eq.setLoudnessEqualizer(it) }
                 )

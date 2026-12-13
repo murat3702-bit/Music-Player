@@ -88,6 +88,21 @@ fun TrackEntity.toMediaItem(ctx: String): MediaItem {
         .build()
 }
 
+/**
+ * Oturuma (kilit ekranı / bildirim kartı) kapak göndermemek için artworkUri/artworkData'yı temizler.
+ * Uygulama içi kapaklar extras'taki trackId/albumId'den yüklendiği için arayüz etkilenmez;
+ * Android Auto gezinme ağacındaki (children) kapak simgeleri de bu fonksiyondan geçmez.
+ */
+fun MediaItem.withoutArtwork(): MediaItem =
+    buildUpon()
+        .setMediaMetadata(
+            mediaMetadata.buildUpon()
+                .setArtworkUri(null)
+                .setArtworkData(null, null)
+                .build()
+        )
+        .build()
+
 val MediaItem.extraTrackId: Long get() = mediaMetadata.extras?.getLong("trackId", -1L) ?: -1L
 val MediaItem.extraAlbumId: Long get() = mediaMetadata.extras?.getLong("albumId", -1L) ?: -1L
 val MediaItem.extraPath: String? get() = mediaMetadata.extras?.getString("path")

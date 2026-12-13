@@ -2,9 +2,12 @@ package com.sade.muzik.audio
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Bundle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Metadata
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -12,12 +15,15 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.sade.muzik.MusicApp
 import com.sade.muzik.data.Items
 import com.sade.muzik.data.MediaIds
+import com.sade.muzik.data.withoutArtwork
 import com.sade.muzik.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +38,12 @@ class PlaybackService : MediaLibraryService() {
     private var librarySession: MediaLibrarySession? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val app get() = application as MusicApp
+    private var replayGain: ReplayGainInfo? = null
+
+    companion object {
+        /** Arayüzün "Uygulamayı Kapat" için servise gönderdiği özel oturum komutu. */
+        const val ACTION_EXIT = "com.sade.muzik.EXIT"
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -57,7 +69,28 @@ class PlaybackService : MediaLibraryService() {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 app.eq.attach(audioSessionId)
             }
+
+            // Her parça değişiminde yeni parçanın ReplayGain etiketleri okunur (etiket yoksa null)
+            override fun onTracksChanged(tracks: Tracks) {
+                var info: ReplayGainInfo? = null
+                for (g in tracks.groups) {
+                    if (g.type != C.TRACK_TYPE_AUDIO || !g.isSelected) continue
+                    for (i in 0 until g.length) {
+                        if (!g.isTrackSelected(i)) continue
+                        info = ReplayGain.merge(info, ReplayGain.parse(g.getTrackFormat(i).metadata))
+                    }
+                }
+                replayGain = info
+                app.eq.setReplayGain(info)
+            }
+
+            override fun onMetadata(metadata: Metadata) {
+                val add = ReplayGain.parse(metadata) ?: return
+                replayGain = ReplayGain.merge(replayGain, add)
+                app.eq.setReplayGain(replayGain)
+            }
         })
+        app.eq.bindVolume { v -> player.volume = v }
         app.eq.attach(player.audioSessionId)
 
         SleepTimer.onExpire = { player.pause() }
@@ -71,29 +104,75 @@ class PlaybackService : MediaLibraryService() {
             .setBitmapLoader(ArtBitmapLoader(this))
             .setSessionActivity(activityIntent)
             .build()
+
+        // Kilit ekranı kartında yalnızca Önceki / Oynat-Duraklat / Sonraki: ek (özel) düğme yok, simetrik düzen
+        librarySession?.setMediaButtonPreferences(ImmutableList.of())
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
         librarySession
 
+    /**
+     * Görev kapatıldığında: çalmıyorsa oturum ve oynatıcı temiz biçimde sonlandırılır (hayalet oturum kalmaz).
+     * Müzik çalıyorsa arka planda devam eder; kullanıcı "Uygulamayı Kapat" ile tamamen çıkabilir.
+     */
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = librarySession?.player
-        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf()
+        if (p == null || !p.playWhenReady || p.mediaItemCount == 0) exitService()
+    }
+
+    /** Oynatmayı durdurur, kuyruğu ve uyku zamanlayıcısını temizler, servisi sonlandırır. */
+    private fun exitService() {
+        SleepTimer.cancel()
+        if (::player.isInitialized) {
+            player.stop()
+            player.clearMediaItems()
+        }
+        stopSelf()
     }
 
     override fun onDestroy() {
+        SleepTimer.cancel()
         SleepTimer.onExpire = null
+        // Önce oturum, sonra oynatıcı serbest bırakılır; bildirim ve medya oturumu sistemden kalkar
         librarySession?.run {
-            player.release()
             release()
+            player.release()
         }
         librarySession = null
+        app.eq.bindVolume(null)
+        app.eq.setReplayGain(null)
         app.eq.release()
         scope.cancel()
         super.onDestroy()
     }
 
     private inner class LibraryCallback : MediaLibrarySession.Callback {
+
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+                .add(SessionCommand(ACTION_EXIT, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == ACTION_EXIT) {
+                exitService()
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
 
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
@@ -133,7 +212,7 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             mediaItems: MutableList<MediaItem>
         ): ListenableFuture<MutableList<MediaItem>> = scope.future {
-            app.repo.resolve(mediaItems).toMutableList()
+            app.repo.resolve(mediaItems).map { it.withoutArtwork() }.toMutableList()
         }
 
         override fun onSetMediaItems(
@@ -148,12 +227,12 @@ class PlaybackService : MediaLibraryService() {
                 val expanded = app.repo.expandForPlayback(mediaItems[0])
                 if (expanded != null) {
                     return@future MediaSession.MediaItemsWithStartPosition(
-                        expanded.first, expanded.second, C.TIME_UNSET
+                        expanded.first.map { it.withoutArtwork() }, expanded.second, C.TIME_UNSET
                     )
                 }
             }
             MediaSession.MediaItemsWithStartPosition(
-                app.repo.resolve(mediaItems), startIndex, startPositionMs
+                app.repo.resolve(mediaItems).map { it.withoutArtwork() }, startIndex, startPositionMs
             )
         }
     }

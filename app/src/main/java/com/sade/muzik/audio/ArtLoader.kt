@@ -107,21 +107,10 @@ class ArtBitmapLoader(private val ctx: Context) : BitmapLoader {
         ArtLoader.load(ctx, trackId, albumId, 512) ?: error("kapak yok")
     }
 
-    override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap>? {
-        val ex = metadata.extras
-        if (ex != null) {
-            val ext = ex.getString("externalUri")
-            if (ext != null) {
-                return scope.future { ArtLoader.load(ctx, -1L, -1L, 512, ext) ?: error("kapak yok") }
-            }
-            val tid = ex.getLong("trackId", -1L)
-            if (tid > 0) {
-                val aid = ex.getLong("albumId", -1L)
-                return scope.future { ArtLoader.load(ctx, tid, aid, 512) ?: error("kapak yok") }
-            }
-        }
-        metadata.artworkData?.let { return decodeBitmap(it) }
-        metadata.artworkUri?.let { return loadBitmap(it) }
-        return null
-    }
+    /**
+     * Kilit ekranı / bildirim kartı için bilerek kapak üretilmez (null): oturum metadata'sında
+     * görsel olmayınca sistem kartı kapaksız, tam genişlikli metin düzeniyle çizer.
+     * Uygulama içi kapaklar ArtLoader ile doğrudan arayüzde yüklenir.
+     */
+    override fun loadBitmapFromMetadata(metadata: MediaMetadata): ListenableFuture<Bitmap>? = null
 }

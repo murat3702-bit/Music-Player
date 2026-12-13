@@ -2,12 +2,15 @@ package com.sade.muzik.audio
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.os.Bundle
 import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +19,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.guava.await
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class PlayerUi(
     val item: MediaItem? = null,
@@ -129,6 +134,38 @@ class PlayerConnection(private val appCtx: Context) {
             val p = extras?.getString("path")
             if (p == null || p !in allowedPaths) c.removeMediaItem(i)
         }
+    }
+
+    /** Denetleyiciyi bırakır ve arayüz durumunu sıfırlar; sonraki connect() servisi yeniden bağlar. */
+    fun disconnect() {
+        controller?.let {
+            runCatching { it.removeListener(listener) }
+            runCatching { it.release() }
+        }
+        controller = null
+        connecting = false
+        pending.clear()
+        _ui.value = PlayerUi()
+        _position.value = 0L
+    }
+
+    /**
+     * Tam çıkış: oynatmayı durdurur, servise EXIT komutu göndererek stopSelf() yaptırır,
+     * denetleyiciyi bırakır ve servisi ayrıca durdurur. Çağıran Activity'yi kapatır.
+     */
+    suspend fun exitPlayback() {
+        val c = controller
+        if (c != null && c.isConnected) {
+            runCatching { c.stop() }
+            runCatching { c.clearMediaItems() }
+            runCatching {
+                withTimeoutOrNull(1500) {
+                    c.sendCustomCommand(SessionCommand(PlaybackService.ACTION_EXIT, Bundle.EMPTY), Bundle.EMPTY).await()
+                }
+            }
+        }
+        disconnect()
+        runCatching { appCtx.stopService(Intent(appCtx, PlaybackService::class.java)) }
     }
 
     fun togglePlay() = withController { c -> if (c.isPlaying) c.pause() else c.play() }
