@@ -224,3 +224,49 @@ class Repository(private val app: Context, val db: MusicDb) {
         }
     }
 
+    /** URI'si olmayan (Android Auto'dan gelen) öğeleri tam öğelere çevirir. */
+    suspend fun resolve(items: List<MediaItem>): List<MediaItem> {
+        val out = ArrayList<MediaItem>(items.size)
+        for (item in items) {
+            if (item.localConfiguration != null) {
+                out.add(item)
+                continue
+            }
+            val parsed = MediaIds.parseTrack(item.mediaId)
+            if (parsed != null) {
+                dao.track(parsed.second)?.let { out.add(it.toMediaItem(parsed.first)) }
+            }
+        }
+        return out
+    }
+
+    /** Tek bir parça seçildiğinde bağlamındaki tüm listeyi kuyruğa yükler. */
+    suspend fun expandForPlayback(item: MediaItem): Pair<List<MediaItem>, Int>? {
+        val (ctx, tid) = MediaIds.parseTrack(item.mediaId) ?: return null
+        val list = tracksFor(ctx)
+        val idx = list.indexOfFirst { it.id == tid }
+        if (idx < 0) return null
+        return withContext(Dispatchers.Default) { list.map { it.toMediaItem(ctx) } to idx }
+    }
+
+    companion object {
+        /** Albüm / sanatçı / klasör bağlamları. Tanınmayan bağlam için null döner. */
+        fun byContext(all: List<TrackEntity>, ctx: String): List<TrackEntity>? {
+            return when {
+                ctx.startsWith("album:") -> {
+                    val id = ctx.removePrefix("album:").toLongOrNull() ?: return null
+                    all.filter { it.albumId == id }.sortedBy { it.trackNo }
+                }
+                ctx.startsWith("artist:") -> {
+                    val name = MediaIds.dec(ctx.removePrefix("artist:"))
+                    all.filter { it.artist == name }.sortedBy { it.title.lowercase() }
+                }
+                ctx.startsWith("folder:") -> {
+                    val path = MediaIds.dec(ctx.removePrefix("folder:"))
+                    all.filter { it.folder == path }.sortedBy { it.title.lowercase() }
+                }
+                else -> null
+            }
+        }
+    }
+}
