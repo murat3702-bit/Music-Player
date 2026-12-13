@@ -24,8 +24,8 @@ android {
         applicationId = "com.sade.muzik"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.04"
+        versionCode = 7
+        versionName = "1.05"
     }
 
     // Sadece Türkçe (tr) kaynaklarını APK içine dahil et, diğer dilleri çıkar
