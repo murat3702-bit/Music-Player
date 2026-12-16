@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -61,6 +62,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -214,7 +216,10 @@ fun MainScaffold(vm: AppViewModel) {
             },
             bottomBar = {
                 Column {
-                    if (ui.item != null) MiniPlayer(vm, ui) { vm.showPlayer = true }
+                    if (ui.item != null) {
+                        MiniPlayer(vm, ui) { vm.showPlayer = true }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
                     NavigationBar {
                         visibleTabs.forEach { (id, label, icon) ->
                             NavigationBarItem(
@@ -370,7 +375,9 @@ fun ArtImage(
     modifier: Modifier = Modifier,
     size: Int = 160,
     corner: Dp = 8.dp,
-    externalUri: String? = null
+    externalUri: String? = null,
+    active: Boolean = false,
+    playing: Boolean = false
 ) {
     val ctx = LocalContext.current
     val bmp by produceState<Bitmap?>(null, trackId, albumId, size, externalUri) {
@@ -389,13 +396,20 @@ fun ArtImage(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
-        } else {
+        } else if (!active) {
             Icon(
                 Icons.Rounded.MusicNote,
                 contentDescription = null,
                 modifier = Modifier.align(Alignment.Center).fillMaxSize(0.5f),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+        if (active) {
+            // Kapak varsa çubuklar okunaklı kalsın diye temaya uygun yarı saydam örtü
+            if (b != null) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)))
+            }
+            PlayingBars(playing, Modifier.align(Alignment.Center).fillMaxSize(0.45f))
         }
     }
 }
@@ -421,7 +435,9 @@ fun TrackRow(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ArtImage(t.id, t.albumId, Modifier.size(48.dp))
+        // Oynatma durumu yalnızca aktif satırda izlenir
+        val playing = if (current) vm.conn.ui.collectAsStateWithLifecycle().value.isPlaying else false
+        ArtImage(t.id, t.albumId, Modifier.size(48.dp), active = current, playing = playing)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -738,9 +754,14 @@ fun MiniPlayer(vm: AppViewModel, ui: PlayerUi, onOpen: () -> Unit) {
     val pos by vm.conn.position.collectAsStateWithLifecycle()
     val item = ui.item ?: return
     val progress = if (ui.durationMs > 0) (pos.toFloat() / ui.durationMs).coerceIn(0f, 1f) else 0f
+    // Listeden ve gezinme çubuğundan ayrılan kart: farklı ton, ince kenarlık, hafif yükselti
     Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)
+        onClick = onOpen,
+        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shadowElevation = 6.dp
     ) {
         Column {
             Row(
@@ -771,7 +792,7 @@ fun MiniPlayer(vm: AppViewModel, ui: PlayerUi, onOpen: () -> Unit) {
             }
             LinearProgressIndicator(
                 progress = { progress },
-                modifier = Modifier.fillMaxWidth().height(2.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(2.dp),
                 trackColor = Color.Transparent
             )
         }
