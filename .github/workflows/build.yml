@@ -69,7 +69,7 @@ jobs:
 
       - name: JDK 17
         if: github.event_name != 'schedule'
-        uses: actions/setup-java@v5
+        uses: setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -88,10 +88,10 @@ jobs:
       - name: Keystore oluştur ve doğrula
         if: github.event_name != 'schedule'
         env:
-          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.SIGNING_KEY }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "HATA: SIGNING_KEYSTORE_BASE64 secret bulunamadı veya boş!"
+            echo "HATA: SIGNING_KEY secret bulunamadı veya boş!"
             exit 1
           fi
           echo "$KEYSTORE_BASE64" | base64 --decode > app/release.jks
@@ -104,9 +104,9 @@ jobs:
         if: github.event_name != 'schedule'
         env:
           SIGNING_KEYSTORE_PATH: release.jks
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          SIGNING_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon --no-build-cache
 
       - name: APK imzasını doğrula
