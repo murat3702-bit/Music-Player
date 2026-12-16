@@ -8,6 +8,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -26,6 +27,8 @@ object PrefKeys {
     val EQ_LEVELS = stringPreferencesKey("eq_levels")
     val EQ_BASS = intPreferencesKey("eq_bass")
     val EQ_VIRT = intPreferencesKey("eq_virt")
+    val BALANCE = floatPreferencesKey("balance")
+    val APP_VOLUME = floatPreferencesKey("app_volume")
     val LOUDNESS_EQ = booleanPreferencesKey("loudness_eq")
 
     // Taranacak klasörler (SAF ağaç URI'leri)
