@@ -94,19 +94,19 @@ jobs:
             echo "HATA: SIGNING_KEY secret bulunamadı veya boş!"
             exit 1
           fi
-          echo "$KEYSTORE_BASE64" | base64 --decode > app/release.jks
-          if [ ! -s "app/release.jks" ]; then
-            echo "HATA: release.jks dosyası oluşturulamadı veya boyutu 0 byte!"
+          echo "$KEYSTORE_BASE64" | base64 -di > app/release-key.jks
+          if [ ! -s "app/release-key.jks" ]; then
+            echo "HATA: release-key.jks dosyası oluşturulamadı veya boyutu 0 byte!"
             exit 1
           fi
 
       - name: Release APK derle
         if: github.event_name != 'schedule'
         env:
-          SIGNING_KEYSTORE_PATH: release.jks
-          SIGNING_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_PATH: release-key.jks
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon --no-build-cache
 
       - name: APK imzasını doğrula
