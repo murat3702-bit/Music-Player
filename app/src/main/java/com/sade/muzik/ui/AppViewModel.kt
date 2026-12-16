@@ -2,7 +2,9 @@ package com.sade.muzik.ui
 
 import android.app.Application
 import android.content.Intent
+import android.content.ContentUris
 import android.net.Uri
+import android.provider.MediaStore
 import android.widget.Toast
 import com.sade.muzik.data.ExternalAudio
 import com.sade.muzik.data.ScanFolder
@@ -28,10 +30,13 @@ import com.sade.muzik.data.extraPath
 import com.sade.muzik.data.extraSize
 import com.sade.muzik.data.extraTrackId
 import com.sade.muzik.data.toMediaItem
-import com.sade.muzik.lyrics.Lrc
+import com.sade.muzik.lyrics.Lyrics
+import com.sade.muzik.lyrics.LyricsQuery
+import com.sade.muzik.lyrics.LyricsRepository
 import com.sade.muzik.lyrics.LrcLine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -57,6 +62,7 @@ data class Detail(val ctx: String, val title: String, val subtitle: String)
 sealed interface LyricsState {
     data object Loading : LyricsState
     data object None : LyricsState
+    data class Plain(val text: String) : LyricsState
     data class Lines(val lines: List<LrcLine>) : LyricsState
 }
 
@@ -155,6 +161,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Şarkı sözü & codec etiketi ----
     private val lyricsReload = MutableStateFlow(0)
+    private val lyricsVisible = MutableStateFlow(false)
+    private val lyricsRepo = LyricsRepository(app)
+    private var retryRequested = false
     val lyrics = MutableStateFlow<LyricsState>(LyricsState.None)
     val codec = MutableStateFlow("")
 
@@ -167,11 +176,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .collectLatest { allowed -> conn.pruneQueue(allowed) }
         }
         viewModelScope.launch {
-            combine(conn.ui.map { it.item?.extraPath }.distinctUntilChanged(), lyricsReload) { p, _ -> p }
-                .collectLatest { path ->
-                    lyrics.value = LyricsState.Loading
-                    val l = Lrc.load(path)
-                    lyrics.value = if (l.isNullOrEmpty()) LyricsState.None else LyricsState.Lines(l)
+            val items = conn.ui.map { it.item }.distinctUntilChanged { a, b ->
+                a?.mediaId == b?.mediaId && a?.currentTitle() == b?.currentTitle() &&
+                    a?.currentArtist() == b?.currentArtist()
+            }
+            var shown: Pair<String?, Int>? = null
+            combine(items, lyricsReload, lyricsVisible) { item, reload, visible -> Triple(item, reload, visible) }
+                .collectLatest { (item, reload, visible) ->
+                    loadLyrics(item, reload, visible, shown)
+                    shown = item?.mediaId to reload
                 }
         }
         viewModelScope.launch {
@@ -213,6 +226,56 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             conn.exitPlayback()
             activity.finishAndRemoveTask()
         }
+    }
+
+    /**
+     * Yerel kaynaklar her parçada okunur; ağa yalnızca söz görünümü açıkken çıkılır.
+     * [shown] bir önceki (parça, yenileme) çiftidir: aynıysa ekrandaki söz korunur.
+     */
+    private suspend fun loadLyrics(item: MediaItem?, reload: Int, visible: Boolean, shown: Pair<String?, Int>?) {
+        if (item == null) {
+            lyrics.value = LyricsState.None
+            return
+        }
+        val same = shown == (item.mediaId to reload)
+        if (same && (lyrics.value is LyricsState.Lines || lyrics.value is LyricsState.Plain)) return
+        if (!same) lyrics.value = LyricsState.Loading
+
+        val q = LyricsQuery(
+            path = item.extraPath,
+            uri = item.extraExternalUri?.let { Uri.parse(it) }
+                ?: item.extraTrackId.takeIf { it > 0 }?.let {
+                    ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, it)
+                },
+            title = item.currentTitle(),
+            artist = item.currentArtist(),
+            durationMs = item.mediaMetadata.durationMs ?: 0L
+        )
+        if (retryRequested) {
+            retryRequested = false
+            lyricsRepo.forgetMiss(q)
+        }
+        var result = lyricsRepo.local(q) ?: lyricsRepo.cached(q)
+        if (result == null && visible) {
+            lyrics.value = LyricsState.Loading
+            // Parça değişirse bekleme iptal edilir; istek arka planda bitip önbelleğe yazar
+            result = viewModelScope.async(Dispatchers.IO) { lyricsRepo.online(q) }.await()
+        }
+        lyrics.value = when (result) {
+            is Lyrics.Synced -> LyricsState.Lines(result.lines)
+            is Lyrics.Plain -> LyricsState.Plain(result.text)
+            else -> LyricsState.None
+        }
+    }
+
+    fun setLyricsVisible(visible: Boolean) {
+        lyricsVisible.value = visible
+    }
+
+    fun retryLyrics() {
+        retryRequested = true
+        lyrics.value = LyricsState.Loading
+        lyricsReload.value = lyricsReload.value + 1
     }
 
     fun reloadLyrics() {

@@ -1,6 +1,10 @@
 package com.sade.muzik.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.key
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -336,6 +340,11 @@ fun PlayerScreen(vm: AppViewModel, onClose: () -> Unit) {
 @Composable
 fun LyricsView(vm: AppViewModel, posMs: Long, onToggle: () -> Unit) {
     val state by vm.lyrics.collectAsStateWithLifecycle()
+    // Çevrimiçi arama yalnızca bu görünüm açıkken yapılır
+    DisposableEffect(Unit) {
+        vm.setLyricsVisible(true)
+        onDispose { vm.setLyricsVisible(false) }
+    }
     when (val s = state) {
         is LyricsState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("…", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -344,7 +353,23 @@ fun LyricsView(vm: AppViewModel, posMs: Long, onToggle: () -> Unit) {
             Modifier.fillMaxSize().clickable(onClick = onToggle),
             contentAlignment = Alignment.Center
         ) {
-            Text("Şarkı sözü bulunamadı", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Şarkı sözü bulunamadı", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                TextButton(onClick = { vm.retryLyrics() }) { Text("Yeniden dene") }
+            }
+        }
+        is LyricsState.Plain -> key(s.text) {
+            // Zamanlamasız söz: elle kaydırılır, dokununca kapağa döner
+            Text(
+                s.text,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxSize()
+                    .clickable(onClick = onToggle)
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 24.dp, horizontal = 8.dp)
+            )
         }
         is LyricsState.Lines -> {
             val lines = s.lines
