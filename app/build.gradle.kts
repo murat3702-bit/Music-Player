@@ -26,21 +26,16 @@ android {
         targetSdk = 35
         versionCode = 13
         versionName = "1.11"
+
+        // Sadece modern 64-bit ARM mimarisini paketle (splits yerine güvenli yöntem)
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     // Sadece Türkçe (tr) kaynaklarını APK içine dahil et, diğer dilleri çıkar
     androidResources {
         localeFilters += listOf("tr")
-    }
-
-    // Sadece modern 64-bit ARM mimarisini paketle (FFmpeg ve native kütüphane boyutunu ciddi oranda düşürür)
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a")
-            isUniversalApk = false
-        }
     }
 
     // Çıktı APK dosyasını sürüm numarasına göre isimlendir
@@ -53,7 +48,6 @@ android {
 
     signingConfigs {
         create("release") {
-            // Önce GitHub Actions ortam değişkenlerine (System.getenv), yoksa local.properties'e bakar
             val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
                 ?: localProperties.getProperty("SIGNING_KEYSTORE_PATH")
                 ?: "release.jks"
@@ -73,7 +67,7 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix = ""
+            applicationIdSuffix = ".debug"
         }
         release {
             isMinifyEnabled = true
@@ -82,13 +76,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // Eğer release keystore tanımlıysa onunla, değilse hata vermemesi için debug ile imzalar
-            val releaseSigning = signingConfigs.getByName("release")
-            signingConfig = if (releaseSigning.storeFile?.exists() == true) {
-                releaseSigning
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            // Sadece release imzasını kullan (key yoksa debug'a düşüp imza çakışması yaratmaz)
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -118,17 +107,6 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.JVM_17)
     }
-}
-
-// Eski derleme çıktılarını ve APK önbelleğini temizleyen görev
-tasks.register<Delete>("cleanApkCache") {
-    delete(layout.buildDirectory.dir("outputs/apk"))
-    delete(layout.buildDirectory.dir("intermediates"))
-}
-
-// Her release derlemesinden önce eski APK önbelleğini temizle
-tasks.matching { it.name == "assembleRelease" }.configureEach {
-    dependsOn("cleanApkCache")
 }
 
 dependencies {
