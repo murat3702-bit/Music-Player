@@ -31,7 +31,6 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.abs
 
 /**
  * Ağdaki DLNA/UPnP medya oynatıcılarına yayın.
@@ -57,7 +56,6 @@ class CastManager(private val ctx: Context) {
 
     companion object {
         private const val TAG = "CastManager"
-        private const val DRIFT_MS = 3000L
         private const val SYNC_PERIOD_MS = 3000L
     }
 
@@ -271,8 +269,16 @@ class CastManager(private val ctx: Context) {
             reason: Int
         ) {
             if (_active.value && reason == Player.DISCONTINUITY_REASON_SEEK) {
+                // Yalnızca kullanıcı çubuğu sürüklediğinde denenir; reddedilirse yayın sürer
                 val pos = newPosition.positionMs
-                commands.trySend { renderer?.seek(pos) }
+                commands.trySend {
+                    try {
+                        renderer?.seek(pos)
+                    } catch (e: IOException) {
+                        Log.w(TAG, "seek reddedildi", e)
+                        toast("TV ileri/geri sarmayı desteklemiyor; yayın aynı yerden sürüyor")
+                    }
+                }
             }
         }
 
@@ -384,10 +390,7 @@ class CastManager(private val ctx: Context) {
                     }
                 }
                 "PAUSED_PLAYBACK" -> playSafe(r)
-                "PLAYING" -> {
-                    val rel = r.relTimeMs()
-                    if (rel != null && abs(rel - s.posMs) > DRIFT_MS) r.seek(s.posMs + 400)
-                }
+                // Konum farkı için otomatik seek yapılmaz (bazı TV'ler UPnP 710 ile reddeder)
             }
         } else if (state == "PLAYING") {
             r.pause()
