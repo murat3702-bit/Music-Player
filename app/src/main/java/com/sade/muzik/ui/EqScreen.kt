@@ -28,6 +28,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -98,6 +99,37 @@ fun EqScreen(vm: AppViewModel, onClose: () -> Unit) {
             }
 
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                // Ses ve Denge: ekolayzır anahtarından bağımsız, her zaman etkin
+                Text("Ses ve Denge", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Knob(
+                            value = s.balance,
+                            range = -1f..1f,
+                            label = String.format(java.util.Locale("tr", "TR"), "%.2f", s.balance),
+                            description = "Denge",
+                            onChange = { vm.eq.setBalance(it) },
+                            bipolar = true
+                        )
+                        Text("L   Denge   R", style = MaterialTheme.typography.labelMedium)
+                        TextButton(onClick = { vm.eq.setBalance(0f) }, enabled = s.balance != 0f) { Text("Ortala") }
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        val percent = kotlin.math.round(s.volume * 100f).toInt()
+                        Knob(
+                            value = s.volume,
+                            range = 0f..1f,
+                            label = "%$percent",
+                            description = "Ses",
+                            onChange = { vm.eq.setVolume(it) }
+                        )
+                        Text("Ses", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
                 if (s.freqsHz.isEmpty()) {
                     Text(
                         "Ekolayzır, bir şarkı çalmaya başladığında hazır olur.",

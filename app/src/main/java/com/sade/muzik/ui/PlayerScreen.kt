@@ -3,7 +3,9 @@ package com.sade.muzik.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -84,6 +86,7 @@ import com.sade.muzik.data.extraExternalUri
 import com.sade.muzik.data.extraPath
 import com.sade.muzik.data.extraTrackId
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlayerScreen(vm: AppViewModel, onClose: () -> Unit) {
     val ui by vm.conn.ui.collectAsStateWithLifecycle()
@@ -192,8 +195,9 @@ fun PlayerScreen(vm: AppViewModel, onClose: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            item?.currentTitle() ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold
+                            item?.currentTitle() ?: "", maxLines = 1, softWrap = false,
+                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
                         )
                         Text(
                             item?.currentArtist() ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis,

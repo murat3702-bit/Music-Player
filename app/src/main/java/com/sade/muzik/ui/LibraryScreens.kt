@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -749,6 +751,7 @@ fun DetailContent(vm: AppViewModel, ui: PlayerUi, d: Detail) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MiniPlayer(vm: AppViewModel, ui: PlayerUi, onOpen: () -> Unit) {
     val pos by vm.conn.position.collectAsStateWithLifecycle()
@@ -774,7 +777,11 @@ fun MiniPlayer(vm: AppViewModel, ui: PlayerUi, onOpen: () -> Unit) {
                 )
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(item.currentTitle(), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(
+                        item.currentTitle(), maxLines = 1, softWrap = false,
+                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE)
+                    )
                     Text(
                         item.currentArtist(),
                         maxLines = 1,
