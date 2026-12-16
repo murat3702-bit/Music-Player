@@ -48,19 +48,19 @@ android {
 
     signingConfigs {
         create("release") {
-            val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
-                ?: localProperties.getProperty("SIGNING_KEYSTORE_PATH")
-                ?: "release.jks"
+            val keystorePath = System.getenv("KEYSTORE_PATH")
+                ?: localProperties.getProperty("KEYSTORE_PATH")
+                ?: "release-key.jks"
             
             val keystoreFile = file(keystorePath)
             if (keystoreFile.exists()) {
                 storeFile = keystoreFile
-                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
-                    ?: localProperties.getProperty("SIGNING_STORE_PASSWORD")
-                keyAlias = System.getenv("SIGNING_KEY_ALIAS")
-                    ?: localProperties.getProperty("SIGNING_KEY_ALIAS")
-                keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
-                    ?: localProperties.getProperty("SIGNING_KEY_PASSWORD")
+                storePassword = System.getenv("KEY_STORE_PASSWORD")
+                    ?: localProperties.getProperty("KEY_STORE_PASSWORD")
+                keyAlias = System.getenv("ALIAS")
+                    ?: localProperties.getProperty("ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+                    ?: localProperties.getProperty("KEY_PASSWORD")
             }
         }
     }
