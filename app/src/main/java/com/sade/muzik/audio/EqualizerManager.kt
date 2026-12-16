@@ -32,7 +32,9 @@ data class EqState(
     val virt: Int = 0,                      // 0..1000
     val bassSupported: Boolean = false,
     val virtSupported: Boolean = false,
-    val loudness: Boolean = false           // "Ses yüksekliğini eşitle"
+    val loudness: Boolean = false,          // "Ses yüksekliğini eşitle"
+    val balance: Float = 0f,                // -1 sol .. 0 orta .. +1 sağ
+    val volume: Float = 1f                  // uygulama sesi 0..1
 )
 
 /**
@@ -97,9 +99,12 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
                     preset = p[PrefKeys.EQ_PRESET] ?: "Flat",
                     bass = p[PrefKeys.EQ_BASS] ?: 0,
                     virt = p[PrefKeys.EQ_VIRT] ?: 0,
-                    loudness = p[PrefKeys.LOUDNESS_EQ] ?: false
+                    loudness = p[PrefKeys.LOUDNESS_EQ] ?: false,
+                    balance = p[PrefKeys.BALANCE] ?: 0f,
+                    volume = p[PrefKeys.APP_VOLUME] ?: 1f
                 )
             }
+            applyLoudness() // kayıtlı ses düzeyi, ses oturumu beklenmeden uygulanır
             loaded.complete(Unit)
         }
     }
@@ -203,7 +208,7 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
     private fun applyLoudness() {
         if (!_state.value.loudness) {
             releaseLoudness()
-            volumeSink?.invoke(1f)
+            output(1f)
             return
         }
         var db = (rgDb ?: 0f) + PREAMP_DB
@@ -214,7 +219,7 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
         db = db.coerceIn(MIN_GAIN_DB, MAX_GAIN_DB)
 
         if (db >= 0.05f) {
-            volumeSink?.invoke(1f)
+            output(1f)
             if (sessionId == 0) return
             if (loudnessEnhancer == null) {
                 loudnessEnhancer = try {
@@ -232,8 +237,26 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
             }
         } else {
             releaseLoudness()
-            volumeSink?.invoke(10.0.pow((db / 20f).toDouble()).toFloat().coerceIn(0f, 1f))
+            output(10.0.pow((db / 20f).toDouble()).toFloat().coerceIn(0f, 1f))
         }
+    }
+
+    /** Eşitleme kazancı kullanıcının ses düzeyiyle çarpılarak oynatıcıya verilir. */
+    private fun output(gain: Float) {
+        volumeSink?.invoke(gain * _state.value.volume)
+    }
+
+    fun setVolume(v: Float) {
+        _state.update { it.copy(volume = v.coerceIn(0f, 1f)) }
+        applyLoudness()
+        persist()
+    }
+
+    /** Dengeyi BalanceProcessor doğrudan [state] üzerinden okur. */
+    fun setBalance(v: Float) {
+        val rounded = kotlin.math.round(v.coerceIn(-1f, 1f) * 100f) / 100f + 0f // "-0,00" olmasın
+        _state.update { it.copy(balance = rounded) }
+        persist()
     }
 
     private fun releaseLoudness() {
@@ -254,6 +277,8 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
                 it[PrefKeys.EQ_BASS] = s.bass
                 it[PrefKeys.EQ_VIRT] = s.virt
                 it[PrefKeys.LOUDNESS_EQ] = s.loudness
+                it[PrefKeys.BALANCE] = s.balance
+                it[PrefKeys.APP_VOLUME] = s.volume
             }
         }
     }
