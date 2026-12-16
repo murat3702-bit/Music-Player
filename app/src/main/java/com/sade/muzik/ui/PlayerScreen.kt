@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Shuffle
@@ -145,6 +146,9 @@ fun PlayerScreen(vm: AppViewModel, onClose: () -> Unit) {
                     }
                     IconButton(onClick = { vm.showEq = true }) {
                         Icon(Icons.Rounded.Equalizer, contentDescription = "Ekolayzır")
+                    }
+                    IconButton(onClick = { (ctx as? android.app.Activity)?.let { vm.exitApp(it) } }) {
+                        Icon(Icons.Rounded.PowerSettingsNew, contentDescription = "Uygulamayı Kapat")
                     }
                 }
 

@@ -12,6 +12,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
 import java.net.DatagramSocket
@@ -173,6 +175,30 @@ class CastManager(private val ctx: Context) {
 
     /** Yayını durdurur; ses yeniden telefondan çıkar. */
     fun disconnect() = disconnectInternal(null)
+
+    /**
+     * Uygulama kapatılırken (ana iş parçacığı): önce yerel çalma durdurulur (yayın bitince ses
+     * telefondan patlamasın), sonra uzak cihaza "durdur" gönderilip tamamlanması beklenir.
+     */
+    suspend fun shutdown() {
+        player?.let {
+            it.stop()
+            it.clearMediaItems()
+        }
+        stopScan()
+        disconnect()
+        val done = CompletableDeferred<Unit>()
+        commands.trySend {
+            // Sırada bekleyen bir bağlantı bu arada kurulduysa o da kapatılır
+            renderer?.let { r ->
+                runCatching { r.stop() }
+                disconnectInternal(null)
+            }
+            server.stop()
+            done.complete(Unit)
+        }
+        withTimeoutOrNull(2000) { done.await() }
+    }
 
     private fun disconnectInternal(message: String?) {
         val r = renderer

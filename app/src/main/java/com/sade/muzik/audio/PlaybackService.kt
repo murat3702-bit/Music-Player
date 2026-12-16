@@ -3,6 +3,8 @@ package com.sade.muzik.audio
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Metadata
@@ -102,22 +104,28 @@ class PlaybackService : MediaLibraryService() {
 
         SleepTimer.onExpire = { player.pause() }
 
+        librarySession = createSession()
+    }
+
+    private fun createSession(): MediaLibrarySession {
         val activityIntent = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        librarySession = MediaLibrarySession.Builder(this, player, LibraryCallback())
+        val session = MediaLibrarySession.Builder(this, player, LibraryCallback())
             .setBitmapLoader(ArtBitmapLoader(this))
             .setSessionActivity(activityIntent)
             .build()
 
         // Kilit ekranı kartında yalnızca Önceki / Oynat-Duraklat / Sonraki: ek (özel) düğme yok, simetrik düzen
-        librarySession?.setMediaButtonPreferences(ImmutableList.of())
+        session.setMediaButtonPreferences(ImmutableList.of())
+        return session
     }
 
+    // Çıkışta oturum bırakılır; servis (ör. Android Auto bağlıyken) yaşıyorsa sonraki bağlantıda yenisi kurulur
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? =
-        librarySession
+        librarySession ?: createSession().also { librarySession = it }
 
     /**
      * Görev kapatıldığında: çalmıyorsa oturum ve oynatıcı temiz biçimde sonlandırılır (hayalet oturum kalmaz).
@@ -135,6 +143,15 @@ class PlaybackService : MediaLibraryService() {
             player.stop()
             player.clearMediaItems()
         }
+        // Oturum, süren komut yanıtlandıktan hemen sonra bırakılır: bildirim ve medya kartı asılı kalmaz
+        val closing = librarySession
+        Handler(Looper.getMainLooper()).post {
+            if (closing != null && librarySession === closing) {
+                if (isSessionAdded(closing)) removeSession(closing)
+                closing.release()
+                librarySession = null
+            }
+        }
         stopSelf()
     }
 
@@ -145,11 +162,9 @@ class PlaybackService : MediaLibraryService() {
         SleepTimer.cancel()
         SleepTimer.onExpire = null
         // Önce oturum, sonra oynatıcı serbest bırakılır; bildirim ve medya oturumu sistemden kalkar
-        librarySession?.run {
-            release()
-            player.release()
-        }
+        librarySession?.release()
         librarySession = null
+        player.release()
         app.eq.bindVolume(null)
         app.eq.setReplayGain(null)
         app.eq.release()

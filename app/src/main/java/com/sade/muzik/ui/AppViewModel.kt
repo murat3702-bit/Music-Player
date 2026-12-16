@@ -77,6 +77,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var addToPlaylistTarget by mutableStateOf<String?>(null)
     var showSettings by mutableStateOf(false)
     var showCast by mutableStateOf(false)
+    private var exiting = false
     val cast get() = musicApp.cast
     val bt get() = musicApp.bt
 
@@ -204,10 +205,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Oynatmayı ve medya servisini tamamen kapatır, ardından uygulamayı görev listesinden kaldırır. */
     fun exitApp(activity: android.app.Activity) {
+        if (exiting) return
+        exiting = true
         viewModelScope.launch {
-            showPlayer = false
-            showEq = false
-            showSettings = false
+            cast.shutdown() // TV/DLNA yayını durdurulana kadar (en çok 2 sn) beklenir
+            bt.clear()
             conn.exitPlayback()
             activity.finishAndRemoveTask()
         }
