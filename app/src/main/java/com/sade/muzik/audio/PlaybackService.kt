@@ -90,7 +90,10 @@ class PlaybackService : MediaLibraryService() {
                 app.eq.setReplayGain(replayGain)
             }
         })
-        app.eq.bindVolume { v -> player.volume = v }
+        // Ağa yayın açıkken yerel çıkış kısılır (uzak cihaz yerel oynatıcıyı izler)
+        app.eq.bindVolume { v -> player.volume = if (app.cast.active.value) 0f else v }
+        app.cast.onActiveChanged = { app.eq.refreshVolume() }
+        app.cast.attach(player)
         app.eq.attach(player.audioSessionId)
 
         SleepTimer.onExpire = { player.pause() }
@@ -132,6 +135,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        app.cast.onActiveChanged = null
+        app.cast.detach()
         SleepTimer.cancel()
         SleepTimer.onExpire = null
         // Önce oturum, sonra oynatıcı serbest bırakılır; bildirim ve medya oturumu sistemden kalkar

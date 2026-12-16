@@ -8,7 +8,10 @@ import android.net.wifi.WifiManager
 import android.os.SystemClock
 import android.util.Xml
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -18,6 +21,7 @@ import java.io.StringReader
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.URL
@@ -75,14 +79,43 @@ class DlnaDiscovery(private val ctx: Context) {
     companion object {
         private const val SSDP_ADDR = "239.255.255.250"
         private const val SSDP_PORT = 1900
-        private val TARGETS = listOf(
+        private val MULTICAST_TARGETS = listOf(
             "urn:schemas-upnp-org:service:AVTransport:1",
-            "urn:schemas-upnp-org:device:MediaRenderer:1"
+            "urn:schemas-upnp-org:device:MediaRenderer:1",
+            "upnp:rootdevice"
+        )
+        private val UNICAST_TARGETS = listOf(
+            "urn:schemas-upnp-org:device:MediaRenderer:1",
+            "upnp:rootdevice"
+        )
+
+        /** Bilinen üreticilerin cihaz tanım adresleri (port, yol). */
+        private val KNOWN_DESCRIPTIONS = listOf(
+            52323 to "/dmr.xml",        // Sony Bravia
+            52323 to "/dd.xml",
+            9197 to "/dmr",             // Samsung
+            55000 to "/dmr.xml",
+            8080 to "/description.xml",
+            49152 to "/description.xml",
+            49153 to "/description.xml",
+            49154 to "/description.xml",
+            49153 to "/nrc/ddd.xml",    // Philips
+            1400 to "/xml/device_description.xml", // Sonos
+            49154 to "/MediaRenderer/desc.xml",    // Yamaha
+            8200 to "/rootDesc.xml",
+            80 to "/description.xml"
+        )
+        private val PORT_PATHS = listOf(
+            "/dmr.xml", "/description.xml", "/dmr", "/dd.xml", "/rootDesc.xml", "/MediaRenderer/desc.xml"
         )
     }
 
+    private fun msearch(host: String, st: String): ByteArray =
+        ("M-SEARCH * HTTP/1.1\r\nHOST: $host:$SSDP_PORT\r\n" +
+            "MAN: \"ssdp:discover\"\r\nMX: 2\r\nST: $st\r\n\r\n").toByteArray()
+
     /** @return Wi-Fi/Ethernet ağı var mı (yoksa taranamaz). */
-    suspend fun scan(durationMs: Long = 4500L, onFound: (CastDevice) -> Unit): Boolean =
+    suspend fun scan(durationMs: Long = 6500L, onFound: (CastDevice) -> Unit): Boolean =
         withContext(Dispatchers.IO) {
             val net = LanNet.network(ctx) ?: return@withContext false
             val wifi = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -94,8 +127,29 @@ class DlnaDiscovery(private val ctx: Context) {
                 net.bindSocket(socket)
                 socket.soTimeout = 400
                 val group = InetAddress.getByName(SSDP_ADDR)
+                val hosts = runCatching { subnetHosts(net) }.getOrDefault(emptyList())
                 val seen = HashSet<String>()
                 coroutineScope {
+                    // Multicast engelleyen ağlar için: alt ağdaki her adrese tek tek SSDP isteği
+                    launch(Dispatchers.IO) {
+                        delay(300)
+                        var count = 0
+                        for (h in hosts) {
+                            if (!isActive) break
+                            val name = h.hostAddress ?: continue
+                            for (st in UNICAST_TARGETS) {
+                                val b = msearch(name, st)
+                                try {
+                                    socket.send(DatagramPacket(b, b.size, h, SSDP_PORT))
+                                } catch (e: IOException) {
+                                    // bu adres atlanır
+                                }
+                            }
+                            count++
+                            if (count % 40 == 0) delay(15)
+                        }
+                    }
+
                     val end = SystemClock.elapsedRealtime() + durationMs
                     var sends = 0
                     var nextSend = 0L
@@ -103,11 +157,13 @@ class DlnaDiscovery(private val ctx: Context) {
                     while (isActive && SystemClock.elapsedRealtime() < end) {
                         val now = SystemClock.elapsedRealtime()
                         if (sends < 3 && now >= nextSend) {
-                            for (st in TARGETS) {
-                                val msg = "M-SEARCH * HTTP/1.1\r\nHOST: $SSDP_ADDR:$SSDP_PORT\r\n" +
-                                    "MAN: \"ssdp:discover\"\r\nMX: 2\r\nST: $st\r\n\r\n"
-                                val bytes = msg.toByteArray()
-                                socket.send(DatagramPacket(bytes, bytes.size, group, SSDP_PORT))
+                            for (st in MULTICAST_TARGETS) {
+                                val b = msearch(SSDP_ADDR, st)
+                                try {
+                                    socket.send(DatagramPacket(b, b.size, group, SSDP_PORT))
+                                } catch (e: IOException) {
+                                    // multicast gönderilemedi; tek tek tarama sürer
+                                }
                             }
                             sends++
                             nextSend = now + 700
@@ -136,6 +192,119 @@ class DlnaDiscovery(private val ctx: Context) {
             }
         }
 
+    /** Girilen IP / "ip:port" / tam adres ile cihazı bulmaya çalışır. Bulunamazsa null. */
+    suspend fun probe(input: String): CastDevice? = withContext(Dispatchers.IO) {
+        val raw = input.trim()
+        if (raw.isEmpty()) return@withContext null
+        val net = LanNet.network(ctx)
+
+        if (raw.startsWith("http://", true) || raw.startsWith("https://", true)) {
+            return@withContext describe(net, raw, 3000)
+        }
+        if (raw.contains('/')) return@withContext describe(net, "http://$raw", 3000)
+
+        val host = raw.substringBefore(':')
+        val port = raw.substringAfter(':', "").toIntOrNull()
+        if (host.isEmpty() || host.any { !(it.isLetterOrDigit() || it == '.' || it == '-') }) {
+            return@withContext null
+        }
+
+        unicastSsdp(net, host)?.let { return@withContext it }
+
+        val urls = ArrayList<String>()
+        if (port != null) {
+            for (path in PORT_PATHS) urls.add("http://$host:$port$path")
+        } else {
+            for ((p, path) in KNOWN_DESCRIPTIONS) urls.add("http://$host:$p$path")
+        }
+        coroutineScope {
+            urls.map { u -> async(Dispatchers.IO) { describe(net, u, 1500) } }
+                .awaitAll()
+                .firstOrNull { it != null }
+        }
+    }
+
+    /** Tek bir adrese SSDP sorusu gönderir, gelen ilk geçerli cihazı döndürür. */
+    private suspend fun unicastSsdp(net: Network?, host: String): CastDevice? {
+        val target = try {
+            InetAddress.getByName(host)
+        } catch (e: Exception) {
+            return null
+        }
+        val socket = DatagramSocket()
+        try {
+            net?.bindSocket(socket)
+            socket.soTimeout = 300
+            val end = SystemClock.elapsedRealtime() + 1800
+            var sends = 0
+            var nextSend = 0L
+            val buf = ByteArray(4096)
+            val seen = HashSet<String>()
+            while (SystemClock.elapsedRealtime() < end) {
+                val now = SystemClock.elapsedRealtime()
+                if (sends < 2 && now >= nextSend) {
+                    for (st in UNICAST_TARGETS) {
+                        val b = msearch(host, st)
+                        try {
+                            socket.send(DatagramPacket(b, b.size, target, SSDP_PORT))
+                        } catch (e: IOException) {
+                            return null
+                        }
+                    }
+                    sends++
+                    nextSend = now + 700
+                }
+                try {
+                    val p = DatagramPacket(buf, buf.size)
+                    socket.receive(p)
+                    val text = String(p.data, 0, p.length, Charsets.ISO_8859_1)
+                    val location = header(text, "LOCATION")
+                    if (location != null && seen.add(location)) {
+                        describe(net, location, 2000)?.let { return it }
+                    }
+                } catch (e: SocketTimeoutException) {
+                    // tekrar dinle
+                }
+            }
+        } catch (e: IOException) {
+            return null
+        } finally {
+            runCatching { socket.close() }
+        }
+        return null
+    }
+
+    /** Yerel IPv4 alt ağındaki (en çok /22, daha genişse /24) tüm istemci adresleri. */
+    private fun subnetHosts(net: Network): List<InetAddress> {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val lp = cm.getLinkProperties(net) ?: return emptyList()
+        val la = lp.linkAddresses.firstOrNull {
+            it.address is Inet4Address && !it.address.isLoopbackAddress
+        } ?: return emptyList()
+        var prefix = la.prefixLength
+        if (prefix > 30) return emptyList()
+        if (prefix < 22) prefix = 24
+        val b = la.address.address
+        val ip = ((b[0].toInt() and 0xff) shl 24) or ((b[1].toInt() and 0xff) shl 16) or
+            ((b[2].toInt() and 0xff) shl 8) or (b[3].toInt() and 0xff)
+        val mask = -1 shl (32 - prefix)
+        val network = ip and mask
+        val count = 1 shl (32 - prefix)
+        val out = ArrayList<InetAddress>()
+        for (i in 1 until count - 1) {
+            val a = network + i
+            if (a == ip) continue
+            out.add(
+                InetAddress.getByAddress(
+                    byteArrayOf(
+                        (a ushr 24).toByte(), (a ushr 16).toByte(), (a ushr 8).toByte(), a.toByte()
+                    )
+                )
+            )
+        }
+        return out
+    }
+
     private fun header(text: String, name: String): String? {
         for (line in text.split("\r\n")) {
             if (line.startsWith("$name:", ignoreCase = true)) return line.substringAfter(':').trim()
@@ -144,12 +313,12 @@ class DlnaDiscovery(private val ctx: Context) {
     }
 
     /** Cihaz tanım dosyasını (XML) okur; AVTransport servisi yoksa null döner. */
-    private fun describe(net: Network, location: String): CastDevice? {
+    private fun describe(net: Network?, location: String, timeoutMs: Int = 2500): CastDevice? {
         return try {
             val url = URL(location)
             val conn = LanNet.open(net, url)
-            conn.connectTimeout = 2500
-            conn.readTimeout = 2500
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
             val xml = try {
                 if (conn.responseCode !in 200..299) return null
                 conn.inputStream.bufferedReader().use { r ->
@@ -220,7 +389,7 @@ class DlnaDiscovery(private val ctx: Context) {
         val controlUrl = URL(base, control).toString()
         val host = URL(location).host
         return CastDevice(
-            id = location,
+            id = controlUrl,
             name = friendly ?: host,
             host = host,
             controlUrl = controlUrl,
@@ -251,7 +420,12 @@ class DlnaRenderer(private val device: CastDevice, private val network: Network?
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            if (code !in 200..299) throw IOException("$action başarısız ($code)")
+            if (code !in 200..299) {
+                val ec = Regex("<errorCode>(.*?)</errorCode>").find(text)?.groupValues?.get(1)
+                val ed = Regex("<errorDescription>(.*?)</errorDescription>").find(text)?.groupValues?.get(1)
+                val extra = listOfNotNull(ec?.let { "UPnP $it" }, ed).joinToString(" ")
+                throw IOException("$action reddedildi (HTTP $code${if (extra.isNotEmpty()) ", $extra" else ""})")
+            }
             return text
         } finally {
             conn.disconnect()

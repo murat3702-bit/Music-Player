@@ -2,6 +2,7 @@ package com.sade.muzik
 
 import android.app.Application
 import com.sade.muzik.audio.EqualizerManager
+import com.sade.muzik.cast.CastManager
 import com.sade.muzik.audio.PlayerConnection
 import com.sade.muzik.data.MusicDb
 import com.sade.muzik.data.Prefs
@@ -23,6 +24,8 @@ class MusicApp : Application() {
         private set
     lateinit var connection: PlayerConnection
         private set
+    lateinit var cast: CastManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -31,6 +34,7 @@ class MusicApp : Application() {
         repo = Repository(this, db, prefs)
         eq = EqualizerManager(this, appScope)
         connection = PlayerConnection(this)
+        cast = CastManager(this)
         repo.startObserving(appScope)
     }
 }

@@ -76,6 +76,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var detail by mutableStateOf<Detail?>(null)
     var addToPlaylistTarget by mutableStateOf<String?>(null)
     var showSettings by mutableStateOf(false)
+    var showCast by mutableStateOf(false)
+    val cast get() = musicApp.cast
 
     // ---- Taranacak klasörler ----
     /** null = henüz yüklenmedi (boş ekran gösterme). */

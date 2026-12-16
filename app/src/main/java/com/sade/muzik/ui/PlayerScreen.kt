@@ -77,7 +77,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.palette.graphics.Palette
 import com.sade.muzik.audio.ArtLoader
-import com.sade.muzik.audio.OutputSwitcher
 import com.sade.muzik.audio.SleepTimer
 import com.sade.muzik.data.extraAlbumId
 import com.sade.muzik.data.extraExternalUri
@@ -91,6 +90,7 @@ fun PlayerScreen(vm: AppViewModel, onClose: () -> Unit) {
     val codec by vm.codec.collectAsStateWithLifecycle()
     val favs by vm.favorites.collectAsStateWithLifecycle()
     val sleepLeft by SleepTimer.remaining.collectAsStateWithLifecycle()
+    val castState by vm.cast.state.collectAsStateWithLifecycle()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val item = ui.item
 
@@ -136,12 +136,28 @@ fun PlayerScreen(vm: AppViewModel, onClose: () -> Unit) {
                     Spacer(Modifier.weight(1f))
                     Text("Şimdi çalıyor", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { OutputSwitcher.show(ctx) }) {
-                        Icon(Icons.Rounded.Cast, contentDescription = "Yayınla / Çıkış seç")
+                    IconButton(onClick = { vm.showCast = true }) {
+                        Icon(
+                            Icons.Rounded.Cast, contentDescription = "Yayınla",
+                            tint = if (castState.connected != null) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface
+                        )
                     }
                     IconButton(onClick = { vm.showEq = true }) {
                         Icon(Icons.Rounded.Equalizer, contentDescription = "Ekolayzır")
                     }
+                }
+
+                castState.connected?.let { dev ->
+                    Text(
+                        "Yayın: ${dev.name}" + (castState.status?.let { " • $it" } ?: ""),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 // Kapak <-> Şarkı sözleri

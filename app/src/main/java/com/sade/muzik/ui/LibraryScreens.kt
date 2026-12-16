@@ -96,7 +96,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sade.muzik.audio.ArtLoader
-import com.sade.muzik.audio.OutputSwitcher
 import com.sade.muzik.audio.PlayerUi
 import com.sade.muzik.data.TrackEntity
 import com.sade.muzik.data.extraAlbumId
@@ -257,6 +256,7 @@ fun MainScaffold(vm: AppViewModel) {
 
         if (vm.showEq) EqScreen(vm, onClose = { vm.showEq = false })
         if (vm.showSettings) SettingsScreen(vm, onClose = { vm.showSettings = false })
+        if (vm.showCast) CastDialog(vm) { vm.showCast = false }
 
         val target = vm.addToPlaylistTarget
         if (target != null) AddToPlaylistDialog(vm, target) { vm.addToPlaylistTarget = null }
@@ -271,7 +271,6 @@ fun LibraryTopBar(vm: AppViewModel) {
     val syncing by vm.syncing.collectAsStateWithLifecycle()
     var sortMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
-    val menuCtx = LocalContext.current
     val hostActivity = run {
         var c: android.content.Context? = LocalContext.current
         while (c is android.content.ContextWrapper && c !is android.app.Activity) c = c.baseContext
@@ -340,9 +339,9 @@ fun LibraryTopBar(vm: AppViewModel) {
                         onClick = { vm.sync(); moreMenu = false }
                     )
                     DropdownMenuItem(
-                        text = { Text("Yayınla / Çıkış seç") },
+                        text = { Text("Yayınla") },
                         leadingIcon = { Icon(Icons.Rounded.Cast, null) },
-                        onClick = { moreMenu = false; OutputSwitcher.show(menuCtx) }
+                        onClick = { moreMenu = false; vm.showCast = true }
                     )
                     DropdownMenuItem(
                         text = { Text("Ayarlar") },

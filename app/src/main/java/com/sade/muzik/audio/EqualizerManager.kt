@@ -182,6 +182,9 @@ class EqualizerManager(private val ctx: Context, private val scope: CoroutineSco
         if (sink != null) applyLoudness()
     }
 
+    /** Yayın durumu gibi dış etkenler değişince çıkış sesini yeniden uygulatır. */
+    fun refreshVolume() = applyLoudness()
+
     /** Çalan parçanın ReplayGain bilgisi (etiket yoksa null). Parça değiştikçe servis çağırır. */
     fun setReplayGain(info: ReplayGainInfo?) {
         rgDb = info?.gainDb
