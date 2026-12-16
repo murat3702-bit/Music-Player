@@ -1,5 +1,11 @@
 package com.sade.muzik.ui
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,27 +28,33 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
  * Uygulama içi yayın penceresi: aynı ağdaki DLNA/UPnP oynatıcıları listeler, yeniden tarar,
  * bulunamazsa IP adresiyle bağlanmayı sunar ve bağlantı durumunu açıkça gösterir.
- * Sistemin ses seviyesi / ayarlar ekranını hiçbir zaman açmaz.
+ * Sistem ayarları yalnızca Bluetooth sekmesinde kullanıcı düğmeye dokununca açılır.
  */
 @Composable
 fun CastDialog(vm: AppViewModel, onDismiss: () -> Unit) {
@@ -50,10 +62,26 @@ fun CastDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     var showIp by remember { mutableStateOf(false) }
     var ip by remember { mutableStateOf("") }
     var sawScan by remember { mutableStateOf(false) }
+    val bt by vm.bt.state.collectAsStateWithLifecycle()
+    var tab by remember { mutableIntStateOf(if (vm.bt.state.value.selected != null) 1 else 0) }
+    val context = LocalContext.current
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        vm.bt.refresh()
+    }
+    fun openSettings(intent: Intent) {
+        runCatching { context.startActivity(intent) }
+    }
 
-    DisposableEffect(Unit) {
-        vm.cast.startScan()
-        onDispose { vm.cast.stopScan() }
+    // Her sekme yalnızca görünürken çalışır: DLNA taraması veya Bluetooth listesi
+    DisposableEffect(tab) {
+        if (tab == 0) vm.cast.startScan() else vm.bt.open()
+        onDispose { if (tab == 0) vm.cast.stopScan() else vm.bt.close() }
+    }
+
+    // İzin / Bluetooth ayarlarından dönünce listeyi tazele
+    LifecycleResumeEffect(tab) {
+        if (tab == 1) vm.bt.refresh()
+        onPauseOrDispose { }
     }
 
     // Tarama bitti ve hiç cihaz yoksa IP girişini kendiliğinden aç
@@ -72,7 +100,35 @@ fun CastDialog(vm: AppViewModel, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text("Yayınla") },
         text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth()) {
+              TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
+                  listOf("Ağ (TV/DLNA)", "Bluetooth").forEachIndexed { i, label ->
+                      Tab(selected = tab == i, onClick = { tab = i }, text = { Text(label, maxLines = 1) })
+                  }
+              }
+              Spacer(Modifier.height(12.dp))
+              Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+               if (tab == 1) {
+                BluetoothTab(
+                    s = bt,
+                    busy = busy,
+                    onPermission = { permission.launch(Manifest.permission.BLUETOOTH_CONNECT) },
+                    onAppSettings = {
+                        openSettings(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null)
+                            )
+                        )
+                    },
+                    onBluetoothSettings = { openSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
+                    onSelect = { dev ->
+                        // Ağ yayını açıkken yerel ses kısıktır: Bluetooth'a geçince yayın durdurulur
+                        if (vm.bt.select(dev) && s.connected != null) vm.cast.disconnect()
+                    },
+                    onDefault = { vm.bt.clear() }
+                )
+               } else {
                 Text(
                     "Aynı Wi-Fi ağındaki DLNA/UPnP cihazları",
                     style = MaterialTheme.typography.bodySmall,
@@ -191,10 +247,18 @@ fun CastDialog(vm: AppViewModel, onDismiss: () -> Unit) {
                         modifier = Modifier.fillMaxWidth()
                     ) { Text(if (s.probing) "Aranıyor…" else "Bağlan") }
                 }
+               }
+              }
             }
         },
         confirmButton = {
-            TextButton(onClick = { vm.cast.startScan() }, enabled = !s.scanning && !busy) { Text("Yeniden tara") }
+            if (tab == 0) {
+                TextButton(onClick = { vm.cast.startScan() }, enabled = !s.scanning && !busy) { Text("Yeniden tara") }
+            } else {
+                TextButton(onClick = { openSettings(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }) {
+                    Text("Bluetooth ayarları")
+                }
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Kapat") } }
     )

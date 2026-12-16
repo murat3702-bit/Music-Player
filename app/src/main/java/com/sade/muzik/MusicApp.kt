@@ -1,6 +1,7 @@
 package com.sade.muzik
 
 import android.app.Application
+import com.sade.muzik.audio.BluetoothRouter
 import com.sade.muzik.audio.EqualizerManager
 import com.sade.muzik.cast.CastManager
 import com.sade.muzik.audio.PlayerConnection
@@ -26,6 +27,8 @@ class MusicApp : Application() {
         private set
     lateinit var cast: CastManager
         private set
+    lateinit var bt: BluetoothRouter
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -35,6 +38,7 @@ class MusicApp : Application() {
         eq = EqualizerManager(this, appScope)
         connection = PlayerConnection(this)
         cast = CastManager(this)
+        bt = BluetoothRouter(this)
         repo.startObserving(appScope)
     }
 }

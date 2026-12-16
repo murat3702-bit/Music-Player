@@ -78,6 +78,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var showSettings by mutableStateOf(false)
     var showCast by mutableStateOf(false)
     val cast get() = musicApp.cast
+    val bt get() = musicApp.bt
 
     // ---- Taranacak klasörler ----
     /** null = henüz yüklenmedi (boş ekran gösterme). */

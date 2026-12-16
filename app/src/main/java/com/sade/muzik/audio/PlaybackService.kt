@@ -92,7 +92,11 @@ class PlaybackService : MediaLibraryService() {
         })
         // Ağa yayın açıkken yerel çıkış kısılır (uzak cihaz yerel oynatıcıyı izler)
         app.eq.bindVolume { v -> player.volume = if (app.cast.active.value) 0f else v }
-        app.cast.onActiveChanged = { app.eq.refreshVolume() }
+        app.cast.onActiveChanged = {
+            if (app.cast.active.value) app.bt.clear() // ağ yayını başladıysa BT yönlendirmesi bırakılır
+            app.eq.refreshVolume()
+        }
+        app.bt.attach(player)
         app.cast.attach(player)
         app.eq.attach(player.audioSessionId)
 
@@ -137,6 +141,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onDestroy() {
         app.cast.onActiveChanged = null
         app.cast.detach()
+        app.bt.detach()
         SleepTimer.cancel()
         SleepTimer.onExpire = null
         // Önce oturum, sonra oynatıcı serbest bırakılır; bildirim ve medya oturumu sistemden kalkar
