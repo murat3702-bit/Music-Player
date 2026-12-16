@@ -98,12 +98,13 @@ class MediaHttpServer(private val ctx: Context) {
         out.flush()
     }
 
-    private fun openStream(uri: Uri): InputStream? =
+    private fun openStream(uri: Uri): InputStream? {
         if (uri.scheme == "file") {
-            FileInputStream(File(uri.path ?: return null))
-        } else {
-            ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.createInputStream()
+            val path = uri.path ?: return null
+            return FileInputStream(File(path))
         }
+        return ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.createInputStream()
+    }
 
     private fun handle(socket: Socket) {
         socket.use {
