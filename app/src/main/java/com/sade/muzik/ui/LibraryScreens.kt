@@ -790,11 +790,14 @@ fun MiniPlayer(vm: AppViewModel, ui: PlayerUi, onOpen: () -> Unit) {
                     Icon(Icons.Rounded.SkipNext, contentDescription = "Sonraki")
                 }
             }
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(2.dp),
-                trackColor = Color.Transparent
-            )
+            // İlerleme çizgisi: 5 dp, yuvarlak uçlu; kartın alt köşelerine taşmaması için içeride
+            Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 5.dp).height(5.dp)) {
+                Box(
+                    Modifier.fillMaxWidth(progress).height(5.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+            }
         }
     }
 }
