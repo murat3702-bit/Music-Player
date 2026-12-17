@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
@@ -249,7 +250,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 },
             title = item.currentTitle(),
             artist = item.currentArtist(),
-            durationMs = item.mediaMetadata.durationMs ?: 0L
+            durationMs = item.mediaMetadata.durationMs ?: 0L,
+            fileName = item.extraDisplayName
         )
         if (retryRequested) {
             retryRequested = false
@@ -259,7 +261,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (result == null && visible) {
             lyrics.value = LyricsState.Loading
             // Parça değişirse bekleme iptal edilir; istek arka planda bitip önbelleğe yazar
-            result = viewModelScope.async(Dispatchers.IO) { lyricsRepo.online(q) }.await()
+            val artists = dao.observeTracks().first().map { it.artist }.distinct()
+            result = viewModelScope.async(Dispatchers.IO) { lyricsRepo.online(q.copy(knownArtists = artists)) }.await()
         }
         lyrics.value = when (result) {
             is Lyrics.Synced -> LyricsState.Lines(result.lines)
