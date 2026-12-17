@@ -63,6 +63,7 @@ data class Detail(val ctx: String, val title: String, val subtitle: String)
 sealed interface LyricsState {
     data object Loading : LyricsState
     data object None : LyricsState
+    data object Offline : LyricsState
     data class Plain(val text: String) : LyricsState
     data class Lines(val lines: List<LrcLine>) : LyricsState
 }
@@ -267,6 +268,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         lyrics.value = when (result) {
             is Lyrics.Synced -> LyricsState.Lines(result.lines)
             is Lyrics.Plain -> LyricsState.Plain(result.text)
+            Lyrics.Offline -> LyricsState.Offline
             else -> LyricsState.None
         }
     }

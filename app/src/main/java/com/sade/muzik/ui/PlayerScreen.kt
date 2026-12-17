@@ -349,12 +349,15 @@ fun LyricsView(vm: AppViewModel, posMs: Long, onToggle: () -> Unit) {
         is LyricsState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        is LyricsState.None -> Box(
+        is LyricsState.None, is LyricsState.Offline -> Box(
             Modifier.fillMaxSize().clickable(onClick = onToggle),
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("Şarkı sözü bulunamadı", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                if (s is LyricsState.Offline) {
+                    Text("İnternet bağlantısı kurulamadı", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
                 TextButton(onClick = { vm.retryLyrics() }) { Text("Yeniden dene") }
             }
         }
