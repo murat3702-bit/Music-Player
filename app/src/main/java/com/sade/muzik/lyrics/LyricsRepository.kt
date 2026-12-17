@@ -18,7 +18,10 @@ data class LyricsQuery(
     val uri: Uri?,
     val title: String,
     val artist: String,
-    val durationMs: Long
+    val durationMs: Long,
+    val fileName: String? = null,
+    /** Kütüphanedeki sanatçılar: etiketsiz adlardan sanatçıyı ayırmak için (yalnızca ağ aramasında). */
+    val knownArtists: List<String> = emptyList()
 )
 
 sealed interface Lyrics {
@@ -63,7 +66,7 @@ class LyricsRepository(private val ctx: Context) {
         val base = cacheName(q)
         val lrc = File(cacheDir, "$base.lrc")
         val txt = File(cacheDir, "$base.txt")
-        val none = File(cacheDir, "$base.none")
+        val none = File(cacheDir, "$base.none2")
         when {
             lrc.exists() -> fromText(lrc.readText())
             txt.exists() -> Lyrics.Plain(txt.readText())
@@ -74,19 +77,21 @@ class LyricsRepository(private val ctx: Context) {
 
     /** Ağdan arar ve sonucu önbelleğe yazar. Ağ hatası önbelleğe alınmaz. Engelleyici çağrıdır. */
     fun online(q: LyricsQuery): Lyrics = try {
-        val artist = TrackNames.artist(q.artist)
-        val title = TrackNames.title(q.title, artist)
-        // Sanatçı etiketi yoksa "Sanatçı - Parça" biçimindeki addan çıkarılır
-        val dash = title.indexOf(" - ")
-        val (a, t) = if (artist.isEmpty() && dash > 0) {
-            title.substring(0, dash) to title.substring(dash + 3)
-        } else {
-            artist to title
-        }
         val seconds = q.durationMs / 1000
-        var best = if (a.isEmpty()) null else
-            pick(search("track_name=${enc(t)}&artist_name=${enc(TrackNames.primaryArtist(a))}"), t, a, seconds)
-        if (best == null) best = pick(search("q=${enc("$a $t".trim())}"), t, a, seconds)
+        val plan = LyricsSearch(
+            q.title, q.path?.takeIf { !it.startsWith("content:") }?.let { File(it).nameWithoutExtension }
+                ?: q.fileName?.substringBeforeLast('.'),
+            q.artist, seconds, q.knownArtists
+        )
+        var best: JSONObject? = null
+        // İlk kabul edilebilir sonuçta durulur
+        for (query in plan.queries()) {
+            val params = query.q?.let { "q=${enc(it)}" }
+                ?: ("track_name=${enc(query.track!!)}" +
+                    (query.artist?.let { "&artist_name=${enc(it)}" } ?: ""))
+            best = pick(search(params), plan)
+            if (best != null) break
+        }
         store(q, best, seconds)
     } catch (e: Exception) {
         Lyrics.NotFound
@@ -106,16 +111,13 @@ class LyricsRepository(private val ctx: Context) {
     }
 
     /** En yüksek puanlı, sözü olan sonuç; eşitlikte zamanlamalı olan. */
-    private fun pick(results: JSONArray, title: String, artist: String, seconds: Long): JSONObject? {
+    private fun pick(results: JSONArray, plan: LyricsSearch): JSONObject? {
         var best: JSONObject? = null
         var bestScore = -1
         for (i in 0 until results.length()) {
             val r = results.getJSONObject(i)
             if (text(r, "syncedLyrics") == null && text(r, "plainLyrics") == null) continue
-            val s = TrackNames.score(
-                title, artist, seconds,
-                r.optString("trackName"), r.optString("artistName"), r.optDouble("duration", 0.0).toLong()
-            )
+            val s = plan.rank(r.optString("trackName"), r.optString("artistName"), r.optDouble("duration", 0.0).toLong())
             if (s < 0) continue
             val total = s * 2 + if (text(r, "syncedLyrics") != null) 1 else 0
             if (total > bestScore) {
@@ -141,11 +143,11 @@ class LyricsRepository(private val ctx: Context) {
         }
         // Disk yazılamasa da bulunan söz gösterilir
         runCatching {
-            File(cacheDir, "$base.none").delete()
+            File(cacheDir, "$base.none2").delete()
             when {
                 synced != null -> File(cacheDir, "$base.lrc").writeText(synced!!)
                 plain != null -> File(cacheDir, "$base.txt").writeText(plain!!)
-                else -> File(cacheDir, "$base.none").writeText("")
+                else -> File(cacheDir, "$base.none2").writeText("")
             }
         }
         return synced?.let { fromText(it) } ?: plain?.let { Lyrics.Plain(it) } ?: Lyrics.NotFound
@@ -153,7 +155,7 @@ class LyricsRepository(private val ctx: Context) {
 
     /** "Yeniden dene": yalnızca "bulunamadı" kaydını siler. */
     suspend fun forgetMiss(q: LyricsQuery) = withContext(Dispatchers.IO) {
-        File(cacheDir, "${cacheName(q)}.none").delete()
+        File(cacheDir, "${cacheName(q)}.none2").delete()
         Unit
     }
 

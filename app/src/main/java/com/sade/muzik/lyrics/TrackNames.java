@@ -74,22 +74,4 @@ public final class TrackNames {
         String x = key(a);
         return !x.isEmpty() && x.equals(key(b));
     }
-
-    /**
-     * Arama sonucunun puanı; -1 ise kullanılmaz. Süreler saniyedir (0 = bilinmiyor).
-     * Sanatçı bilinmiyorsa yanlış söz göstermemek için sürenin tutması şarttır.
-     */
-    public static int score(String title, String artist, long duration,
-                            String foundTitle, String foundArtist, long foundDuration) {
-        String t = key(title);
-        String ft = key(title(foundTitle, foundArtist));
-        if (t.isEmpty() || !t.equals(ft)) return -1;
-        boolean timed = duration > 0 && foundDuration > 0;
-        long diff = timed ? Math.abs(duration - foundDuration) : 99;
-        if (artist.isEmpty()) return diff <= 3 ? 100 - (int) diff : -1;
-        String a = key(primaryArtist(artist));
-        String fa = key(foundArtist);
-        if (a.isEmpty() || fa.isEmpty() || !(fa.contains(a) || a.contains(fa))) return -1;
-        return 100 - (int) Math.min(diff, 99);
-    }
 }
