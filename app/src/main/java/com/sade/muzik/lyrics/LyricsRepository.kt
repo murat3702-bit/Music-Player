@@ -68,7 +68,7 @@ class LyricsRepository(private val ctx: Context) {
         val base = cacheName(q)
         val lrc = File(cacheDir, "$base.lrc")
         val txt = File(cacheDir, "$base.txt")
-        val none = File(cacheDir, "$base.none3")
+        val none = File(cacheDir, "$base.none")
         when {
             lrc.exists() -> fromText(lrc.readText())
             txt.exists() -> Lyrics.Plain(txt.readText())
@@ -85,29 +85,22 @@ class LyricsRepository(private val ctx: Context) {
                 ?: q.fileName?.substringBeforeLast('.'),
             q.artist, seconds, q.knownArtists
         )
+        // Kesin eşleşme çıkana kadar sorgular denenir; sonunda tümünün en iyisi seçilir
+        val results = mutableListOf<JSONObject>()
         var best: JSONObject? = null
-        val others = mutableListOf<JSONObject>()
-        // İlk kabul edilebilir sonuçta durulur
         for (query in plan.queries()) {
             val params = query.q?.let { "q=${enc(it)}" }
                 ?: ("track_name=${enc(query.track!!)}" +
                     (query.artist?.let { "&artist_name=${enc(it)}" } ?: ""))
-            val results = search(params)
+            val found = search(params)
+            for (i in 0 until found.length()) results.add(found.getJSONObject(i))
             best = pick(results, plan)
-            if (best != null) break
-            for (i in 0 until results.length()) others.add(results.getJSONObject(i))
+            if (best != null && rank(best, plan) >= LyricsSearch.STRONG) break
         }
-        if (best != null) store(q, best, seconds) else store(q, pickCover(others, plan), seconds, cover = true)
+        store(q, best, seconds)
     } catch (e: Exception) {
         Lyrics.Offline
     }
-
-    /** Aynı adlı başka yorumlardan süresi en yakın olan. */
-    private fun pickCover(results: List<JSONObject>, plan: LyricsSearch): JSONObject? =
-        results.filter { text(it, "syncedLyrics") != null || text(it, "plainLyrics") != null }
-            .map { it to plan.coverRank(it.optString("trackName"), it.optString("artistName"), it.optDouble("duration", 0.0).toLong()) }
-            .filter { it.second >= 0 }
-            .maxByOrNull { it.second }?.first
 
     private fun search(query: String): JSONArray {
         val c = URL("https://lrclib.net/api/search?$query").openConnection() as HttpURLConnection
@@ -122,28 +115,21 @@ class LyricsRepository(private val ctx: Context) {
         }
     }
 
+    private fun rank(r: JSONObject, plan: LyricsSearch): Int =
+        plan.rank(r.optString("trackName"), r.optString("artistName"), r.optDouble("duration", 0.0).toLong())
+
     /** En yüksek puanlı, sözü olan sonuç; eşitlikte zamanlamalı olan. */
-    private fun pick(results: JSONArray, plan: LyricsSearch): JSONObject? {
-        var best: JSONObject? = null
-        var bestScore = -1
-        for (i in 0 until results.length()) {
-            val r = results.getJSONObject(i)
-            if (text(r, "syncedLyrics") == null && text(r, "plainLyrics") == null) continue
-            val s = plan.rank(r.optString("trackName"), r.optString("artistName"), r.optDouble("duration", 0.0).toLong())
-            if (s < 0) continue
-            val total = s * 2 + if (text(r, "syncedLyrics") != null) 1 else 0
-            if (total > bestScore) {
-                best = r
-                bestScore = total
-            }
-        }
-        return best
-    }
+    private fun pick(results: List<JSONObject>, plan: LyricsSearch): JSONObject? =
+        results.filter { text(it, "syncedLyrics") != null || text(it, "plainLyrics") != null }
+            .map { it to rank(it, plan) }
+            .filter { it.second >= 0 }
+            .maxByOrNull { it.second * 2 + if (text(it.first, "syncedLyrics") != null) 1 else 0 }
+            ?.first
 
     private fun text(o: JSONObject, key: String): String? =
         if (o.isNull(key)) null else o.optString(key).takeIf { it.isNotBlank() }
 
-    private fun store(q: LyricsQuery, r: JSONObject?, seconds: Long, cover: Boolean = false): Lyrics {
+    private fun store(q: LyricsQuery, r: JSONObject?, seconds: Long): Lyrics {
         val base = cacheName(q)
         var synced = r?.let { text(it, "syncedLyrics") }
         var plain = r?.let { text(it, "plainLyrics") }
@@ -153,19 +139,13 @@ class LyricsRepository(private val ctx: Context) {
             if (plain == null) plain = Lrc.parse(synced!!).joinToString("\n") { it.text }
             synced = null
         }
-        // Başka yorum: zamanlama uymaz; kimin kaydı olduğu sözün başında belirtilir
-        if (cover && r != null) {
-            val words = plain ?: synced?.let { s -> Lrc.parse(s).joinToString("\n") { it.text } }
-            plain = words?.let { "Not: ${r.optString("artistName")} yorumunun sözleri\n\n$it" }
-            synced = null
-        }
         // Disk yazılamasa da bulunan söz gösterilir
         runCatching {
-            File(cacheDir, "$base.none3").delete()
+            File(cacheDir, "$base.none").delete()
             when {
                 synced != null -> File(cacheDir, "$base.lrc").writeText(synced!!)
                 plain != null -> File(cacheDir, "$base.txt").writeText(plain!!)
-                else -> File(cacheDir, "$base.none3").writeText("")
+                else -> File(cacheDir, "$base.none").writeText("")
             }
         }
         return synced?.let { fromText(it) } ?: plain?.let { Lyrics.Plain(it) } ?: Lyrics.NotFound
@@ -173,12 +153,13 @@ class LyricsRepository(private val ctx: Context) {
 
     /** "Yeniden dene": yalnızca "bulunamadı" kaydını siler. */
     suspend fun forgetMiss(q: LyricsQuery) = withContext(Dispatchers.IO) {
-        File(cacheDir, "${cacheName(q)}.none3").delete()
+        File(cacheDir, "${cacheName(q)}.none").delete()
         Unit
     }
 
     private fun cacheName(q: LyricsQuery): String {
-        val key = "${TrackNames.key(q.artist)}|${TrackNames.key(q.title)}|${q.durationMs / 1000}"
+        // "v2": eski, gevşek eşleştirmeyle kaydedilen sözler kullanılmaz
+        val key = "v2|${TrackNames.key(q.artist)}|${TrackNames.key(q.title)}|${q.durationMs / 1000}"
         return MessageDigest.getInstance("SHA-1").digest(key.toByteArray())
             .joinToString("") { "%02x".format(it) }
     }

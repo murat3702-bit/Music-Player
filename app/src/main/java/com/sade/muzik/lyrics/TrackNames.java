@@ -20,6 +20,10 @@ public final class TrackNames {
     private static final Pattern TAIL = Pattern.compile(
             "\\s+(?:-|\\||–)\\s+[^\\-|–]*(?:official|resmi|video|audio|lyrics|klip|remaster|sözleri)[^\\-|–]*$", FLAGS);
 
+    private static final Pattern JUNK_ARTIST = Pattern.compile(
+            "(?:unknown(?: artist)?|artist|various(?: artists)?|va|çeşitli(?: sanatçılar)?|sanatçı|"
+            + "mp3 ?indir.*|www\\..*|.*\\.(?:com|net|org)(?:\\.tr)?)", FLAGS);
+
     private TrackNames() {}
 
     public static String artist(String raw) {
@@ -27,6 +31,8 @@ public final class TrackNames {
         String a = raw.trim();
         if (a.equalsIgnoreCase("<unknown>") || a.equalsIgnoreCase("Bilinmeyen sanatçı")) return "";
         a = a.replaceAll("(?i)\\s*-\\s*topic$", "");
+        // Sanatçı yerine yazılmış anlamsız değerler "bilinmiyor" sayılır
+        if (JUNK_ARTIST.matcher(a.trim()).matches()) return "";
         a = FEAT_TAIL.matcher(a).replaceAll("");
         return squash(a);
     }

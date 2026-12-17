@@ -23,6 +23,7 @@ public final class LyricsSearch {
     private final List<String> names = new ArrayList<>();
     private final List<String[]> pairs = new ArrayList<>(); // {sanatçı, parça}
     private final long seconds;
+    private final List<String> knownArtists;
 
     /** Bir istek: q doluysa serbest arama, değilse parça adı (ve varsa sanatçı). */
     public static final class Query {
@@ -53,12 +54,48 @@ public final class LyricsSearch {
         artists.sort((a, b) -> b.length() - a.length()); // en uzun ad önce
 
         LinkedHashMap<String, String[]> found = new LinkedHashMap<>();
-        if (!artist.isEmpty() && !names.isEmpty()) {
-            add(found, artist, names.get(0));
-            add(found, artist, bare(names.get(0)));
+        if (!artist.isEmpty()) {
+            // Önce tire / "&" sonrası ekleri atılmış asıl parça adı, sonra tam ad
+            for (String name : names) add(found, artist, core(name, artists));
+            for (String name : names) add(found, artist, bare(name));
         }
         for (String name : names) split(found, name, artists);
         pairs.addAll(found.values());
+        knownArtists = artists;
+    }
+
+    /** Parantezsiz asıl parça adı: "Parça - Sanatçı", "Sanatçı - Parça" ve sondaki "& Sanatçı" ayıklanır. */
+    private String core(String name, List<String> artists) {
+        String[] parts = bare(name).split(SEPARATOR);
+        String t = parts[0];
+        if (parts.length > 1 && isArtist(t, artists)) t = parts[1];
+        int amp = t.lastIndexOf(" & ");
+        if (amp > 0 && isArtist(t.substring(amp + 3), artists)) t = t.substring(0, amp);
+        return t;
+    }
+
+    private boolean isArtist(String s, List<String> artists) {
+        for (String one : s.split("\\s*(?:&|,|;)\\s*")) {
+            if (artistMatch(artist, one) > 0) return true;
+            if (artists.stream().anyMatch(a -> TrackNames.same(a, one))) return true;
+        }
+        return false;
+    }
+
+    /** 2: aynı ad; 1: çok kelimeli ad diğerinin içinde ("Sezen Aksu" ⊂ "Sezen Aksu Orkestrası"); 0: farklı. */
+    private static int artistMatch(String ours, String theirs) {
+        int best = 0;
+        for (String x : ours.split("\\s*(?:&|,|;|/)\\s*")) {
+            for (String y : theirs.split("\\s*(?:&|,|;|/|(?i:\\bfeat\\.?|\\bft\\.))\\s*")) {
+                if (TrackNames.same(x, y)) return 2;
+                List<String> a = words(x);
+                List<String> b = words(y);
+                List<String> small = a.size() <= b.size() ? a : b;
+                List<String> big = small == a ? b : a;
+                if (small.size() >= 2 && big.containsAll(small)) best = 1;
+            }
+        }
+        return best;
     }
 
     private void split(LinkedHashMap<String, String[]> found, String name, List<String> artists) {
@@ -108,8 +145,9 @@ public final class LyricsSearch {
             put(out, new Query(null, p[1], TrackNames.primaryArtist(p[0])));
         }
         for (String name : names) {
-            String text = bare(name).replaceAll(SEPARATOR, " ");
-            if (!artist.isEmpty()) text = artist + " " + text;
+            String text = artist.isEmpty()
+                    ? bare(name).replaceAll(SEPARATOR, " ")
+                    : artist + " " + core(name, knownArtists);
             put(out, new Query(text, null, null));
             put(out, new Query(fold(text), null, null));
         }
@@ -131,55 +169,68 @@ public final class LyricsSearch {
 
     private List<String> titles() {
         List<String> out = new ArrayList<>();
+        if (!artist.isEmpty()) {
+            for (String name : names) out.add(core(name, knownArtists));
+            return out;
+        }
         // Ayraçlı tam ad parça adı olamaz; parçaları aşağıda adaylardan gelir
         if (!names.isEmpty() && !names.get(0).matches(".*" + SEPARATOR + ".*")) out.add(bare(names.get(0)));
         for (String[] p : pairs) out.add(p[1]);
         return out;
     }
 
-    /** Sonucun puanı; -1 ise kullanılmaz. */
+    /** Bu puan ve üstü kesin eşleşmedir: başka sorgu denemeye gerek yok. */
+    public static final int STRONG = 890;
+
+    private static final String[] VERSIONS = {
+        "live", "canli", "konser", "akustik", "acoustic", "remix", "mix", "karaoke", "enstrumantal",
+        "instrumental", "cover"
+    };
+
+    /**
+     * Sonucun puanı; -1 ise kullanılmaz. Sanatçı biliniyorsa sonucun sanatçısı da tutmak zorundadır.
+     */
     public int rank(String foundTitle, String foundArtist, long foundSeconds) {
         long diff = seconds > 0 && foundSeconds > 0 ? Math.abs(seconds - foundSeconds) : 99;
-        int closeness = (int) Math.min(diff, 30);
-        String ft = bare(TrackNames.title(foundTitle, foundArtist));
-        String fa = TrackNames.key(TrackNames.primaryArtist(foundArtist));
+        String full = TrackNames.title(foundTitle, foundArtist);
+        String ft = bare(full);
+        int penalty = (int) Math.min(diff, 30) * 2;
+        // Canlı / akustik / remix farkı: aynı yorum olmayabilir
+        if (!names.isEmpty() && !versions(names.get(0)).equals(versions(foundTitle))) penalty += 150;
 
+        int score = -1;
         // 1) Sanatçı ve parça adı bir adayla tutuyor
         for (String[] p : pairs) {
-            String a = TrackNames.key(TrackNames.primaryArtist(p[0]));
-            if (TrackNames.same(bare(p[1]), ft) && !a.isEmpty() && !fa.isEmpty()
-                    && (fa.equals(a) || (Math.min(a.length(), fa.length()) > 3 && (fa.contains(a) || a.contains(fa))))) {
-                return 300 - closeness;
-            }
+            int match = artistMatch(p[0], foundArtist);
+            if (match == 0 || !TrackNames.same(bare(p[1]), ft)) continue;
+            boolean tagged = !artist.isEmpty() && TrackNames.same(p[0], artist);
+            score = Math.max(score, (tagged ? 1000 : 900) - (match == 1 ? 40 : 0));
         }
         // 2) Sonucun sanatçısı ve parça adı, dosya adının içinde (sıra önemsiz)
         for (String name : names) {
-            if (covers(name, ft, TrackNames.primaryArtist(foundArtist))) return 200 - closeness;
+            if (covers(name, ft, TrackNames.primaryArtist(foundArtist))) score = Math.max(score, 800);
         }
-        // 3) Yalnızca parça adı tutuyor: yanlış söz göstermemek için süre çok yakın olmalı
-        long limit = artist.isEmpty() ? 3 : 2;
-        if (diff <= limit) {
+        // 3) Sanatçı hiç bilinmiyorsa yalnızca parça adı; süre çok yakın olmalı
+        if (score < 0 && artist.isEmpty() && !hasKnownArtist() && diff <= (words(ft).size() > 1 ? 3 : 1)) {
             for (String t : titles()) {
-                if (TrackNames.same(t, ft)) return 100 - closeness;
+                if (TrackNames.same(t, ft)) score = 500;
             }
         }
-        return -1;
+        if (score < 0) return -1;
+        if (!names.isEmpty() && TrackNames.same(names.get(0), full)) score += 5;
+        return Math.max(0, score - penalty);
     }
 
-    /**
-     * Başka bir sanatçının aynı adlı kaydı (cover): yalnızca hiçbir sonuç kabul edilmediyse, zamanlamasız
-     * gösterilir. Tek kelimelik adlar çok yaygın olduğundan kabul edilmez. -1 ise kullanılmaz.
-     */
-    public int coverRank(String foundTitle, String foundArtist, long foundSeconds) {
-        String ft = bare(TrackNames.title(foundTitle, foundArtist));
-        if (words(ft).size() < 2) return -1;
-        for (String t : titles()) {
-            if (TrackNames.same(t, ft)) {
-                long diff = seconds > 0 && foundSeconds > 0 ? Math.abs(seconds - foundSeconds) : 99;
-                return 100 - (int) Math.min(diff, 99);
-            }
-        }
-        return -1;
+    /** Addan kütüphanede bulunan bir sanatçı çıkarılabildiyse o da bilinen sanatçı sayılır. */
+    private boolean hasKnownArtist() {
+        return pairs.stream().anyMatch(p -> knownArtists.stream().anyMatch(a -> TrackNames.same(a, p[0])));
+    }
+
+    private static List<String> versions(String title) {
+        List<String> words = words(fold(title));
+        List<String> out = new ArrayList<>();
+        for (String v : VERSIONS) if (words.contains(v)) out.add(v);
+        return out;
     }
 
     private static boolean covers(String name, String title, String artist) {
