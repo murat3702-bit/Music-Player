@@ -166,6 +166,22 @@ public final class LyricsSearch {
         return -1;
     }
 
+    /**
+     * Başka bir sanatçının aynı adlı kaydı (cover): yalnızca hiçbir sonuç kabul edilmediyse, zamanlamasız
+     * gösterilir. Tek kelimelik adlar çok yaygın olduğundan kabul edilmez. -1 ise kullanılmaz.
+     */
+    public int coverRank(String foundTitle, String foundArtist, long foundSeconds) {
+        String ft = bare(TrackNames.title(foundTitle, foundArtist));
+        if (words(ft).size() < 2) return -1;
+        for (String t : titles()) {
+            if (TrackNames.same(t, ft)) {
+                long diff = seconds > 0 && foundSeconds > 0 ? Math.abs(seconds - foundSeconds) : 99;
+                return 100 - (int) Math.min(diff, 99);
+            }
+        }
+        return -1;
+    }
+
     private static boolean covers(String name, String title, String artist) {
         List<String> words = new ArrayList<>(words(bare(name)));
         List<String> t = words(title);
