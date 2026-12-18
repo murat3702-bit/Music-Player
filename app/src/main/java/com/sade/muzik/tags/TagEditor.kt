@@ -57,11 +57,12 @@ data class EditResult(val newPath: String, val tagsWritten: Boolean, val renamed
 class TagEditor(private val ctx: Context) {
 
     init {
-        // Android: java.awt gerektiren yollar kapatılır; Unicode: ID3v2.3 → UTF-16, ID3v2.4 → UTF-8
+        // Android: java.awt gerektiren yollar kapatılır. Metinler her iki ID3 sürümünde de UTF-16 (BOM'lu) yazılır:
+        // ID3v2.4'ün UTF-8 kodlaması bazı cihazlarda MediaStore tarafından Latin-1 sanılıp bozuk okunuyor ("Ağ" → "AÄŸ")
         TagOptionSingleton.getInstance().apply {
             setAndroid(true)
             setId3v23DefaultTextEncoding(TextEncoding.UTF_16)
-            setId3v24DefaultTextEncoding(TextEncoding.UTF_8)
+            setId3v24DefaultTextEncoding(TextEncoding.UTF_16)
             setResetTextEncodingForExistingFrames(true)
         }
         // jaudiotagger her işlemde yüzlerce log satırı yazar
@@ -125,7 +126,7 @@ class TagEditor(private val ctx: Context) {
         var note: String? = null
 
         // Desteklenmeyen biçimlerde (ör. .opus) yalnızca dosya adı değişir
-        if (edited != initial && canWriteTags(ext)) {
+        if ((edited != initial || ext.equals("mp3", ignoreCase = true)) && canWriteTags(ext)) {
             writeTags(uri, ext, edited, initial)
             written = true
         }
@@ -186,8 +187,10 @@ class TagEditor(private val ctx: Context) {
         val tag: Tag = if (ext == "mp3") audio.getTagAndConvertOrCreateAndSetDefault()
         else audio.getTagOrCreateAndSetDefault()
 
+        // MP3'te dolu alanlar değişmese de yeniden yazılır: eski, yanlış kodlanmış kareler (UTF-8 / Latin-1) onarılır
+        val rewrite = ext == "mp3"
         fun put(key: FieldKey, new: String, old: String) {
-            if (new == old) return
+            if (new == old && !(rewrite && new.isNotBlank())) return
             if (new.isBlank()) tag.deleteField(key) else tag.setField(key, new)
         }
         put(FieldKey.TITLE, edited.title, initial.title)
