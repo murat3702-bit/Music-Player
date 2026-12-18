@@ -47,6 +47,7 @@ import com.sade.muzik.lyrics.LrcLine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -408,8 +409,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var current = track
         var error: String? = null
         var note: String? = null
+        var wrote = false
         try {
             val res = withContext(Dispatchers.IO) { tagEditor.apply(track, uri, edited, st.initial) }
+            wrote = res.tagsWritten
             val file = File(res.newPath)
             current = track.copy(
                 title = if (res.tagsWritten) edited.title else track.title,
@@ -444,6 +447,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         toast(note ?: "Etiketler kaydedildi")
         reloadLyrics() // gömülü söz değişmiş olabilir
         repo.sync()    // MediaStore'daki yeni bilgiyle kütüphane listesi tazelenir
+        if (wrote) {
+            // MediaStore bazen dosyayı kaydın hemen ardından yeniden tarayıp eski başlığı geri yazar: bir süre sonra yeniden denetlenir
+            delay(2500)
+            val ok = withContext(Dispatchers.IO) { runCatching { tagEditor.syncMediaStore(uri, edited) }.getOrDefault(false) }
+            repo.sync()
+            if (!ok) toast("Dosyadaki etiket güncellendi, ancak Android'in medya veritabanı listedeki başlığı değiştirmedi.")
+        }
     }
 
     fun reloadLyrics() {
