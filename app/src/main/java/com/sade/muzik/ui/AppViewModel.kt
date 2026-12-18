@@ -368,7 +368,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             tagUi.value = st.copy(error = problem)
             return
         }
-        if (e == st.initial) {
+        // MP3'te değişiklik olmasa da "Kaydet" etiketleri UTF-16 ile yeniden yazar (bozuk görünen Türkçe karakterleri onarır)
+        if (e == st.initial && !(st.canWriteTags && st.ext.equals("mp3", ignoreCase = true))) {
             closeTagEditor()
             return
         }
