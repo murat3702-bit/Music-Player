@@ -267,16 +267,21 @@ class TagEditor(private val ctx: Context) {
      * MediaStore'daki başlık/sanatçı/albüm, yazdığımız değerden farklıysa (eski tarama sonucu ya da cihazın
      * etiketi yanlış çözmesi) doğrudan düzeltilir. Yazma yetkisi kaydetme adımında zaten alınmıştır.
      */
-    private fun syncMediaStore(uri: Uri, e: TagFields) {
+    fun syncMediaStore(uri: Uri, e: TagFields): Boolean {
         val cols = arrayOf(MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM)
         val cur = resolver.query(uri, cols, null, null, null)?.use {
             if (it.moveToFirst()) Triple(it.getString(0), it.getString(1), it.getString(2)) else null
-        } ?: return
+        } ?: return false
         val values = ContentValues()
         if (e.title.isNotBlank() && cur.first != e.title) values.put(MediaStore.Audio.Media.TITLE, e.title)
         if (e.artist.isNotBlank() && cur.second != e.artist) values.put(MediaStore.Audio.Media.ARTIST, e.artist)
         if (e.album.isNotBlank() && cur.third != e.album) values.put(MediaStore.Audio.Media.ALBUM, e.album)
         if (values.size() > 0) resolver.update(uri, values, null, null)
+        // Yazma gerçekten tuttu mu (başlık, kullanıcının yazdığıyla aynı mı)
+        val now = resolver.query(uri, arrayOf(MediaStore.Audio.Media.TITLE), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+        return e.title.isBlank() || now == e.title
     }
 
     /** MediaStore'un yeni etiketleri okumasını bekler (en çok 4 sn). */
