@@ -58,6 +58,22 @@ abstract class MusicDao {
     @Query("SELECT * FROM tracks WHERE id = :id")
     abstract suspend fun track(id: Long): TrackEntity?
 
+    @Query(
+        "UPDATE tracks SET title = :title, artist = :artist, album = :album, trackNo = :trackNo, " +
+            "path = :path, folder = :folder, size = :size WHERE id = :id"
+    )
+    abstract suspend fun updateTrackInfo(
+        id: Long, title: String, artist: String, album: String, trackNo: Int,
+        path: String, folder: String, size: Long
+    )
+
+    // Dosya yeniden adlandırılınca yola bağlı kayıtlar da taşınır
+    @Query("UPDATE OR REPLACE favorites SET path = :newPath WHERE path = :oldPath")
+    abstract suspend fun renameFavorite(oldPath: String, newPath: String)
+
+    @Query("UPDATE OR REPLACE playlist_tracks SET path = :newPath WHERE path = :oldPath")
+    abstract suspend fun renamePlaylistPath(oldPath: String, newPath: String)
+
     @Query("SELECT id FROM tracks WHERE albumId = :albumId LIMIT 1")
     abstract suspend fun firstTrackIdOfAlbum(albumId: Long): Long?
 

@@ -9,6 +9,11 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import com.sade.muzik.data.MediaIds
+import com.sade.muzik.data.TrackEntity
+import com.sade.muzik.data.extraTrackId
+import com.sade.muzik.data.isExternal
+import com.sade.muzik.data.toMediaItem
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
@@ -166,6 +171,47 @@ class PlayerConnection(private val appCtx: Context) {
         }
         disconnect()
         runCatching { appCtx.stopService(Intent(appCtx, PlaybackService::class.java)) }
+    }
+
+    /** Etiket düzenlemeden önceki çalma durumu. */
+    data class EditSnapshot(val index: Int, val positionMs: Long, val playWhenReady: Boolean)
+
+    /**
+     * Çalan parça düzenlenecekse dosyayı bırakması için duraklatıp durdurur (yazılırken okunmasın).
+     * Başka parça çalıyorsa null döner ve çalma kesilmez.
+     */
+    suspend fun releaseTrack(trackId: Long): EditSnapshot? {
+        val c = controller ?: return null
+        if (!c.isConnected) return null
+        val cur = c.currentMediaItem ?: return null
+        if (cur.extraTrackId != trackId) return null
+        val snap = EditSnapshot(c.currentMediaItemIndex, c.currentPosition.coerceAtLeast(0), c.playWhenReady)
+        c.pause()
+        c.stop()
+        withTimeoutOrNull(2000) { while (c.playbackState != Player.STATE_IDLE) delay(40) }
+        delay(150) // dosya tutamacının kapanması için kısa pay
+        return snap
+    }
+
+    /**
+     * Düzenlenen parçanın kuyruktaki tüm kopyalarını yeni bilgiyle değiştirir; [snap] varsa kaldığı yerden sürdürür.
+     * Parça kimliği değişmediği için favori, liste ve kuyruk sırası korunur.
+     */
+    fun refreshTrack(track: TrackEntity, snap: EditSnapshot?) {
+        val c = controller ?: return
+        if (!c.isConnected) return
+        for (i in 0 until c.mediaItemCount) {
+            val item = c.getMediaItemAt(i)
+            if (item.isExternal || item.extraTrackId != track.id) continue
+            val ctx = MediaIds.parseTrack(item.mediaId)?.first ?: MediaIds.SONGS
+            c.replaceMediaItem(i, track.toMediaItem(ctx))
+        }
+        if (snap != null) {
+            c.prepare()
+            c.seekTo(snap.index, snap.positionMs)
+            if (snap.playWhenReady) c.play()
+        }
+        sync(true)
     }
 
     fun togglePlay() = withController { c -> if (c.isPlaying) c.pause() else c.play() }

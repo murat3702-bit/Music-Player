@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -329,12 +330,16 @@ fun PlayerScreen(vm: AppViewModel, onClose: () -> Unit) {
                     IconButton(onClick = { showQueue = true }) {
                         Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "Çalma sırası", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    IconButton(onClick = { vm.openTagEditor() }) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Etiketleri düzenle", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
     }
 
     if (showQueue) QueueSheet(vm, ui) { showQueue = false }
+    TagEditorDialog(vm)
 }
 
 @Composable
