@@ -13,12 +13,18 @@ import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import com.sade.muzik.data.TrackEntity
 import org.jaudiotagger.audio.AudioFile
+import org.jaudiotagger.tag.id3.ID3v24Tag
+import org.jaudiotagger.tag.id3.AbstractTag
+import org.jaudiotagger.audio.mp3.MP3File
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
 import org.jaudiotagger.tag.Tag
 import org.jaudiotagger.tag.TagOptionSingleton
 import org.jaudiotagger.tag.id3.valuepair.TextEncoding
 import java.io.File
+import java.security.MessageDigest
+import java.io.InputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -45,7 +51,14 @@ sealed interface Access {
     data class NeedsPermission(val permission: String) : Access
 }
 
-data class EditResult(val newPath: String, val tagsWritten: Boolean, val renamed: Boolean, val note: String?)
+data class EditResult(
+    val newPath: String,
+    val tagsWritten: Boolean,
+    val renamed: Boolean,
+    /** MediaScanner dosyayı zamanında dizinledi mi. */
+    val indexed: Boolean,
+    val note: String?
+)
 
 /**
  * Ses dosyası etiketlerini yazar ve dosyayı yeniden adlandırır.
@@ -57,12 +70,12 @@ data class EditResult(val newPath: String, val tagsWritten: Boolean, val renamed
 class TagEditor(private val ctx: Context) {
 
     init {
-        // Android: java.awt gerektiren yollar kapatılır. Metinler her iki ID3 sürümünde de UTF-16 (BOM'lu) yazılır:
-        // ID3v2.4'ün UTF-8 kodlaması bazı cihazlarda MediaStore tarafından Latin-1 sanılıp bozuk okunuyor ("Ağ" → "AÄŸ")
+        // Android: java.awt gerektiren yollar kapatılır. MP3'ler ID3v2.4 + UTF-8 (kodlama baytı 3) olarak yazılır;
+        // ID3v2.3 yalnızca UTF-16 destekler, bu yüzden varsayılanı yedek olarak UTF-16 bırakılır.
         TagOptionSingleton.getInstance().apply {
             setAndroid(true)
             setId3v23DefaultTextEncoding(TextEncoding.UTF_16)
-            setId3v24DefaultTextEncoding(TextEncoding.UTF_16)
+            setId3v24DefaultTextEncoding(TextEncoding.UTF_8)
             setResetTextEncodingForExistingFrames(true)
         }
         // jaudiotagger her işlemde yüzlerce log satırı yazar
@@ -126,9 +139,12 @@ class TagEditor(private val ctx: Context) {
         var note: String? = null
 
         // Desteklenmeyen biçimlerde (ör. .opus) yalnızca dosya adı değişir
+        var indexed = true
         if ((edited != initial || ext.equals("mp3", ignoreCase = true)) && canWriteTags(ext)) {
             writeTags(uri, ext, edited, initial)
             written = true
+            // Yeniden adlandırmadan ÖNCE taranır: satır hâlâ eski yoldadır ve yeni etiketi bu taramayla okur
+            indexed = scan(track.path)
         }
 
         var path = track.path
@@ -149,10 +165,9 @@ class TagEditor(private val ctx: Context) {
                 }
             }
         }
-        scan(path)
-        // Liste MediaStore'dan beslenir; eski/yanlış çözülmüş başlık orada kalmasın diye yeni değerler açıkça yazılır
-        if (written) runCatching { syncMediaStore(uri, edited) }
-        return EditResult(path, written, renamed, note)
+        if (renamed || !written) indexed = scan(path) && indexed
+        if (!indexed) note = (note?.plus(" ") ?: "") + "Medya dizini zamanında yenilenmedi."
+        return EditResult(path, written, renamed, indexed, note)
     }
 
     // ------------------------------------------------------------- etiket yazma
@@ -166,17 +181,23 @@ class TagEditor(private val ctx: Context) {
             copyFromUri(uri, backup)
             backup.copyTo(work, overwrite = true)
             editFile(work, e, edited, initial)
-            // Yazılan kopya geri okunabiliyor ve başlık tutuyor mu
-            val check = AudioFileIO.read(work).tag
-            if (edited.title.isNotBlank() && edited.title != initial.title &&
-                check?.getFirst(FieldKey.TITLE) != edited.title
-            ) error("Etiket doğrulanamadı")
+            verifyWork(work, e, edited)
             try {
-                resolver.openOutputStream(uri, "wt")!!.use { out -> work.inputStream().use { it.copyTo(out) } }
+                val out = resolver.openOutputStream(uri, "wt") ?: throw IOException("Dosya yazma akışı açılamadı")
+                out.use { o -> work.inputStream().use { it.copyTo(o) } }
+                // Gerçekten yazıldı mı: dosya URI'sinden geri okunup düzenlenen kopyayla bayt bayt (özet) karşılaştırılır
+                val written = resolver.openInputStream(uri)?.use { digest(it) } ?: throw IOException("Yazılan dosya geri okunamadı")
+                if (!written.contentEquals(work.inputStream().use { digest(it) })) {
+                    throw IOException("Dosyaya yazılan veri doğrulanamadı")
+                }
             } catch (ex: Exception) {
-                // Geri yazma yarıda kaldıysa özgün dosya yedekten döndürülür
-                runCatching { resolver.openOutputStream(uri, "wt")!!.use { out -> backup.inputStream().use { it.copyTo(out) } } }
-                throw ex
+                // Yazma yarıda kaldı ya da doğrulanamadı: özgün dosya yedekten geri konur, hata yukarı iletilir
+                val restored = runCatching {
+                    resolver.openOutputStream(uri, "wt")!!.use { o -> backup.inputStream().use { it.copyTo(o) } }
+                }.isSuccess
+                throw IOException(
+                    "Etiket yazılamadı: ${ex.message}" + if (restored) " (özgün dosya korundu)" else " (özgün dosya geri yüklenemedi!)", ex
+                )
             }
         } finally {
             clean(dir)
@@ -186,8 +207,7 @@ class TagEditor(private val ctx: Context) {
     private fun editFile(file: File, ext: String, edited: TagFields, initial: TagFields) {
         val audio: AudioFile = AudioFileIO.read(file)
         // MP3'te yalnızca ID3v1 varsa (Latin-1) v2'ye dönüştürülür; aksi halde Türkçe harfler bozulurdu
-        val tag: Tag = if (ext == "mp3") audio.getTagAndConvertOrCreateAndSetDefault()
-        else audio.getTagOrCreateAndSetDefault()
+        val tag: Tag = if (ext == "mp3") toId3v24(audio as MP3File) else audio.getTagOrCreateAndSetDefault()
 
         // MP3'te dolu alanlar değişmese de yeniden yazılır: eski, yanlış kodlanmış kareler (UTF-8 / Latin-1) onarılır
         val rewrite = ext == "mp3"
@@ -206,6 +226,43 @@ class TagEditor(private val ctx: Context) {
         put(FieldKey.COMMENT, edited.comment, initial.comment)
         audio.commit()
         if (ext == "mp3") stripId3v1(file)
+    }
+
+    /** MP3'ün etiketini ID3v2.4'e yükseltir (yoksa oluşturur); mevcut kareler korunarak dönüştürülür. */
+    private fun toId3v24(mp3: MP3File): Tag {
+        val current: Tag = mp3.getTagAndConvertOrCreateAndSetDefault() // yalnızca ID3v1 varsa v2'ye çevirir
+        if (current is ID3v24Tag) return current
+        val source = current as? AbstractTag ?: return current
+        val v24 = ID3v24Tag(source)
+        mp3.setTag(v24)
+        return v24
+    }
+
+    /**
+     * Kütüphane "yazdım" dese de dosyadaki gerçek bayt içeriği denetlenir: MP3'te ID3v2.4 başlığı ve başlık
+     * karesinin UTF-8 (3) kodlaması; diğer biçimlerde başlığın geri okunabilmesi. Tutmazsa hata fırlatır.
+     */
+    private fun verifyWork(work: File, ext: String, edited: TagFields) {
+        if (edited.title.isBlank()) return
+        if (ext == "mp3") {
+            val p = Id3Probe.read(work) ?: throw IOException("Yazılan dosyada ID3v2 etiketi bulunamadı")
+            if (p.version != 4 || p.encoding != 3 || p.title != edited.title) {
+                throw IOException("ID3v2.4/UTF-8 yazımı doğrulanamadı (sürüm 2.${p.version}, kodlama ${p.encoding})")
+            }
+        } else if (AudioFileIO.read(work).tag?.getFirst(FieldKey.TITLE) != edited.title) {
+            throw IOException("Yazılan başlık geri okunamadı")
+        }
+    }
+
+    private fun digest(input: InputStream): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            md.update(buf, 0, n)
+        }
+        return md.digest()
     }
 
     /** Sondaki ID3v1 bloğu (128 bayt, yalnızca Latin-1) kaldırılır: eski ve bozuk metin v2'yi gölgelemesin. */
@@ -263,32 +320,15 @@ class TagEditor(private val ctx: Context) {
             if (it.moveToFirst()) it.getString(0) else null
         }
 
-    /**
-     * MediaStore'daki başlık/sanatçı/albüm, yazdığımız değerden farklıysa (eski tarama sonucu ya da cihazın
-     * etiketi yanlış çözmesi) doğrudan düzeltilir. Yazma yetkisi kaydetme adımında zaten alınmıştır.
-     */
-    fun syncMediaStore(uri: Uri, e: TagFields): Boolean {
-        val cols = arrayOf(MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM)
-        val cur = resolver.query(uri, cols, null, null, null)?.use {
-            if (it.moveToFirst()) Triple(it.getString(0), it.getString(1), it.getString(2)) else null
-        } ?: return false
-        val values = ContentValues()
-        if (e.title.isNotBlank() && cur.first != e.title) values.put(MediaStore.Audio.Media.TITLE, e.title)
-        if (e.artist.isNotBlank() && cur.second != e.artist) values.put(MediaStore.Audio.Media.ARTIST, e.artist)
-        if (e.album.isNotBlank() && cur.third != e.album) values.put(MediaStore.Audio.Media.ALBUM, e.album)
-        if (values.size() > 0) resolver.update(uri, values, null, null)
-        // Yazma gerçekten tuttu mu (başlık, kullanıcının yazdığıyla aynı mı)
-        val now = resolver.query(uri, arrayOf(MediaStore.Audio.Media.TITLE), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
-        return e.title.isBlank() || now == e.title
-    }
-
-    /** MediaStore'un yeni etiketleri okumasını bekler (en çok 4 sn). */
-    private fun scan(path: String) {
+    /** MediaScannerConnection.scanFile ile dizini yeniler ve bitmesini bekler (en çok 4 sn); dizinlendiyse true. */
+    private fun scan(path: String): Boolean {
         val latch = CountDownLatch(1)
-        MediaScannerConnection.scanFile(ctx, arrayOf(path), null) { _, _ -> latch.countDown() }
-        latch.await(4, TimeUnit.SECONDS)
+        var indexed = false
+        MediaScannerConnection.scanFile(ctx, arrayOf(path), null) { _, uri ->
+            indexed = uri != null
+            latch.countDown()
+        }
+        return latch.await(4, TimeUnit.SECONDS) && indexed
     }
 
     // ------------------------------------------------------------- yardımcılar

@@ -409,34 +409,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var current = track
         var error: String? = null
         var note: String? = null
-        var wrote = false
         try {
             val res = withContext(Dispatchers.IO) { tagEditor.apply(track, uri, edited, st.initial) }
-            wrote = res.tagsWritten
-            val file = File(res.newPath)
-            current = track.copy(
-                title = if (res.tagsWritten) edited.title else track.title,
-                artist = if (res.tagsWritten) edited.artist.ifBlank { "Bilinmeyen sanatçı" } else track.artist,
-                album = if (res.tagsWritten) edited.album.ifBlank { "Bilinmeyen albüm" } else track.album,
-                trackNo = if (res.tagsWritten) (edited.trackNo.toIntOrNull() ?: 0) % 1000 else track.trackNo,
-                path = res.newPath,
-                folder = file.parent ?: track.folder,
-                size = file.length().takeIf { it > 0 } ?: track.size
-            )
-            dao.updateTrackInfo(
-                current.id, current.title, current.artist, current.album, current.trackNo,
-                current.path, current.folder, current.size
-            )
             if (res.newPath != track.path) {
                 // Favoriler ve çalma listeleri yola göre tutulur: yeni yola taşınır
                 dao.renameFavorite(track.path, res.newPath)
                 dao.renamePlaylistPath(track.path, res.newPath)
             }
+            // Tek kaynak: taranmış MediaStore → Room → liste, arama, oynatıcı ve bildirim. Satır elle yamalanmaz.
+            repo.sync()
+            current = dao.track(track.id) ?: track.copy(path = res.newPath)
             note = res.note
+            if (res.tagsWritten && edited.title.isNotBlank() && current.title != edited.title) {
+                note = (note?.plus(" ") ?: "") + "Etiket dosyaya yazıldı ama medya dizinindeki başlık henüz güncellenmedi."
+            }
         } catch (ex: Exception) {
             error = ex.message ?: ex.javaClass.simpleName
         } finally {
-            // Hata olsa da çalma kaldığı yerden sürer
+            // Hata olsa da çalma kaldığı yerden sürer; kuyruk ve bildirim güncel Room satırıyla yenilenir
             conn.refreshTrack(current, snap)
         }
         if (error != null) {
@@ -446,14 +436,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         tagUi.value = TagUi()
         toast(note ?: "Etiketler kaydedildi")
         reloadLyrics() // gömülü söz değişmiş olabilir
-        repo.sync()    // MediaStore'daki yeni bilgiyle kütüphane listesi tazelenir
-        if (wrote) {
-            // MediaStore bazen dosyayı kaydın hemen ardından yeniden tarayıp eski başlığı geri yazar: bir süre sonra yeniden denetlenir
-            delay(2500)
-            val ok = withContext(Dispatchers.IO) { runCatching { tagEditor.syncMediaStore(uri, edited) }.getOrDefault(false) }
-            repo.sync()
-            if (!ok) toast("Dosyadaki etiket güncellendi, ancak Android'in medya veritabanı listedeki başlığı değiştirmedi.")
-        }
     }
 
     fun reloadLyrics() {
