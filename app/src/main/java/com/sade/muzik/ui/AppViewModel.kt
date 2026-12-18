@@ -300,7 +300,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val tagLaunch = MutableSharedFlow<TagLaunch>(extraBufferCapacity = 1)
     private var pendingEdit: TagFields? = null
 
-    private fun toast(text: String) = Toast.makeText(getApplication<Application>(), text, Toast.LENGTH_LONG).show()
+    private fun toast(text: String) = Toast.makeText(musicApp, text, Toast.LENGTH_LONG).show()
 
     fun openTagEditor() {
         val item = conn.ui.value.item ?: return

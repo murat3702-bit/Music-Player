@@ -10,3 +10,11 @@
 # Coroutines & DataStore
 -keepclassmembers class kotlinx.coroutines.** { *; }
 -dontwarn kotlinx.coroutines.**
+
+# jaudiotagger: çerçeve sınıfları yansımayla (Class.forName) yüklenir; masaüstü sınıfları Android'de yoktur
+-keep class org.jaudiotagger.** { *; }
+-dontwarn org.jaudiotagger.**
+-dontwarn java.awt.**
+-dontwarn javax.imageio.**
+-dontwarn javax.swing.**
+-dontwarn java.beans.**
