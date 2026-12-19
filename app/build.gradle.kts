@@ -17,11 +17,11 @@ val localProperties = Properties().apply {
 }
 
 android {
-    namespace = "com.sade.muzik"
+    namespace = "com.mb.music.app"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.sade.muzik"
+        applicationId = "com.mb.music.app"
         minSdk = 26
         targetSdk = 35
         versionCode = 43
@@ -42,7 +42,7 @@ android {
     applicationVariants.all {
         outputs.all {
             (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
-                "SadeMuzik-v${defaultConfig.versionName}-${buildType.name}.apk"
+                "Muzik-v${defaultConfig.versionName}-${buildType.name}.apk"
         }
     }
 
