@@ -24,8 +24,8 @@ android {
         applicationId = "com.mb.music.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 44
-        versionName = "1.44"
+        versionCode = 45
+        versionName = "1.45"
 
         // Sadece modern 64-bit ARM mimarisini paketle (splits yerine güvenli yöntem)
         ndk {
