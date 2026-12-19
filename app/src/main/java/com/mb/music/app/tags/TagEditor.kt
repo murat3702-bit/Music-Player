@@ -2,6 +2,7 @@ package com.mb.music.app.tags
 
 import android.Manifest
 import android.app.RecoverableSecurityException
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.IntentSender
@@ -12,6 +13,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import com.mb.music.app.data.AudioDuration
+import com.mb.music.app.data.Items
 import com.mb.music.app.data.TrackEntity
 import org.jaudiotagger.audio.AudioFile
 import org.jaudiotagger.tag.id3.ID3v24Tag
@@ -25,6 +27,7 @@ import org.jaudiotagger.tag.id3.valuepair.TextEncoding
 import java.io.File
 import java.security.MessageDigest
 import java.io.InputStream
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.Locale
@@ -119,6 +122,47 @@ class TagEditor(private val ctx: Context) {
         }
     }
 
+    /**
+     * Parçanın GÜNCEL MediaStore URI'sini bulur. Room'daki kimlik eskimiş olabilir (ör. Download'da adı değiştirilip
+     * Music'e kopyalanan/taşınan dosya): kayıt yoksa ya da kaydın yolu farklıysa yola göre aranır; hâlâ yoksa
+     * MediaScannerConnection.scanFile ile yeni kayıt oluşturulur. Bulunamazsa nedeni açık bir hata fırlatır.
+     */
+    fun resolveUri(track: TrackEntity): Uri {
+        val path = track.path
+        if (!File(path).exists()) {
+            throw IOException("Dosya şu yolda bulunamadı: $path (taşınmış ya da silinmiş olabilir)")
+        }
+        val byId = Items.trackUri(track.id)
+        if (rowPath(byId)?.let { samePath(it, path) } == true) return byId
+        findByPath(path)?.let { return it }
+        scan(path)?.let { u -> if (rowPath(u)?.let { samePath(it, path) } == true) return u }
+        findByPath(path)?.let { return it }
+        throw IOException("Medya dizini bu dosyayı kaydetmedi (kayıt oluşturulamadı): $path")
+    }
+
+    private fun samePath(a: String, b: String): Boolean =
+        a == b || runCatching { File(a).canonicalPath == File(b).canonicalPath }.getOrDefault(false)
+
+    private fun rowPath(uri: Uri): String? =
+        runCatching { queryPath(uri) }.getOrNull()
+
+    private fun findByPath(path: String): Uri? =
+        runCatching {
+            resolver.query(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Audio.Media._ID),
+                "${MediaStore.Audio.Media.DATA} = ?", arrayOf(path), null
+            )?.use {
+                if (it.moveToFirst()) ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, it.getLong(0)) else null
+            }
+        }.getOrNull()
+
+    /** Hatanın kullanıcıya gösterilecek net nedeni. */
+    private fun reason(e: Exception): String = when (e) {
+        is SecurityException -> "yazma izni yok (dosyayı başka bir uygulama eklemiş olabilir)"
+        is FileNotFoundException -> "dosya ya da medya kaydı bulunamadı (URI yolla uyuşmuyor)"
+        else -> e.message ?: e.javaClass.simpleName
+    }
+
     /** Yazma izni var mı; yoksa kullanıcıya gösterilecek izin adımı. */
     fun access(uri: Uri): Access {
         if (Build.VERSION.SDK_INT <= 28) {
@@ -134,9 +178,12 @@ class TagEditor(private val ctx: Context) {
             if (Build.VERSION.SDK_INT >= 30) {
                 Access.NeedsIntent(MediaStore.createWriteRequest(resolver, listOf(uri)).intentSender)
             } else {
-                val r = e as? RecoverableSecurityException ?: throw e
+                val r = e as? RecoverableSecurityException
+                    ?: throw IOException("Bu dosyayı değiştirme izni yok (başka bir uygulama eklemiş): ${e.message}", e)
                 Access.NeedsIntent(r.userAction.actionIntent.intentSender)
             }
+        } catch (e: FileNotFoundException) {
+            throw IOException("Dosya yazmaya açılamadı; medya kaydı yolla uyuşmuyor olabilir: ${e.message}", e)
         }
     }
 
@@ -160,6 +207,7 @@ class TagEditor(private val ctx: Context) {
         }
 
         // (2) Dosya adı: doğrudan Başlık'tan, uzantı korunarak
+        var cur = uri
         var path = track.path
         var renamed = false
         val target = FileNames.fileName(edited.title, ext)
@@ -170,18 +218,31 @@ class TagEditor(private val ctx: Context) {
             }
             if (unique != file.name) {
                 try {
-                    path = rename(uri, file, unique)
+                    path = rename(cur, file, unique)
                     renamed = path != track.path
                 } catch (e: Exception) {
-                    // Etiketler zaten yazıldı: hatayı gizlemeden, yazılanı kaybetmeden bildir
-                    note = "Etiketler yazıldı ancak dosya adı değiştirilemedi: ${e.message}"
+                    // Kayıt bulunamadı / ad güncellenmedi: yoldan yeniden taranıp güncel _ID/URI ile bir kez daha denenir
+                    val fresh = runCatching { resolveUri(track) }.getOrNull()
+                    if (fresh != null && fresh != cur) {
+                        val oldUri = cur
+                        cur = fresh
+                        try {
+                            path = rename(cur, file, unique)
+                            renamed = path != track.path
+                        } catch (e2: Exception) {
+                            note = "Etiketler yazıldı ancak dosya adı değiştirilemedi: ${reason(e2)} " +
+                                "(kayıt yenilendi: ${oldUri.lastPathSegment} → ${fresh.lastPathSegment}; tekrar Kaydet'e basın)"
+                        }
+                    } else {
+                        note = "Etiketler yazıldı ancak dosya adı değiştirilemedi: ${reason(e)}"
+                    }
                 }
             }
         }
 
         // (3) Etiket ve ad işlemi bitti: yeni yol taranır, MediaStore satırı beklenir
         val scanned = scan(path)
-        val finalUri = scanned ?: uri
+        val finalUri = scanned ?: cur
         val row = awaitIndexed(finalUri, edited.title, path)
 
         // (4) Süre: MediaStore 0 / null / gecikmeliyse doğrudan dosyadan
@@ -384,14 +445,18 @@ class TagEditor(private val ctx: Context) {
         // Yalnızca büyük/küçük harf farkı olan adlarda önce geçici bir ad kullanılır
         if (newName.equals(file.name, ignoreCase = true)) setDisplayName(uri, "tmp-${System.nanoTime()}-$newName")
         setDisplayName(uri, newName)
-        val actual = queryPath(uri) ?: File(dir, newName).path
+        val expected = File(dir, newName)
+        val actual = queryPath(uri) ?: expected.path
+        if (!samePath(actual, expected.path) && !expected.exists()) {
+            error("medya kaydı güncellendi ama dosya yeni adı almadı (kayıt yolu: $actual)")
+        }
         renameLrc(file, File(actual))
         return actual
     }
 
     private fun setDisplayName(uri: Uri, name: String) {
         val n = resolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.DISPLAY_NAME, name) }, null, null)
-        if (n < 1) error("Dosya adı değiştirilemedi")
+        if (n < 1) error("DISPLAY_NAME güncellenemedi (medya kaydı bulunamadı: $uri)")
     }
 
     /** Yanındaki .lrc dosyası varsa o da yeni adı alır; erişilemezse sessizce atlanır. */

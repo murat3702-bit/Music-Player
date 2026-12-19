@@ -300,6 +300,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val tagUi = MutableStateFlow(TagUi())
     val tagLaunch = MutableSharedFlow<TagLaunch>(extraBufferCapacity = 1)
     private var pendingEdit: TagFields? = null
+    /** Parçanın güncel (yola göre doğrulanmış) MediaStore URI'si; okuma, izin ve yazma hepsinde bu kullanılır. */
+    private var tagUri: Uri? = null
 
     private fun toast(text: String) = Toast.makeText(musicApp, text, Toast.LENGTH_LONG).show()
 
@@ -322,9 +324,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 toast("Parça kütüphanede bulunamadı.")
                 return@launch
             }
+            // Kimlik eskimiş olabilir (kopyalanan/taşınan dosya): URI yola göre doğrulanır, gerekirse yeniden kaydedilir
+            val resolved = try {
+                withContext(Dispatchers.IO) { tagEditor.resolveUri(track) }
+            } catch (ex: Exception) {
+                tagUi.value = TagUi()
+                toast("Etiketler açılamadı: ${ex.message}")
+                return@launch
+            }
+            tagUri = resolved
             val ext = File(track.path).extension
             val supported = tagEditor.canWriteTags(ext)
-            val read = withContext(Dispatchers.IO) { tagEditor.read(Items.trackUri(id), ext) }
+            val read = withContext(Dispatchers.IO) { tagEditor.read(resolved, ext) }
             val initial = (read ?: TagFields()).let {
                 // Etikette başlık yoksa görünen ad (dosya adı) gösterilir
                 it.copy(
@@ -349,6 +360,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun closeTagEditor() {
         if (tagUi.value.saving) return
         tagUi.value = TagUi()
+        tagUri = null
     }
 
     fun saveTags(edited: TagFields) {
@@ -379,7 +391,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val track = st.track
             try {
-                when (val a = withContext(Dispatchers.IO) { tagEditor.access(Items.trackUri(track.id)) }) {
+                when (val a = withContext(Dispatchers.IO) { tagEditor.access(tagUri ?: tagEditor.resolveUri(track)) }) {
                     Access.Granted -> doSaveTags()
                     is Access.NeedsIntent -> tagLaunch.tryEmit(TagLaunch.Intent(a.sender))
                     is Access.NeedsPermission -> tagLaunch.tryEmit(TagLaunch.Permission(a.permission))
@@ -403,7 +415,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val st = tagUi.value
         val track = st.track ?: return
         val edited = pendingEdit ?: return
-        val uri = Items.trackUri(track.id)
+        val uri = tagUri ?: Items.trackUri(track.id)
         // Dosyanın üzerine yazılırken oynatıcı onu okumasın
         val snap = conn.releaseTrack(track.id)
         var current = track
@@ -455,6 +467,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         tagUi.value = TagUi()
+        tagUri = null
         toast(message ?: "Etiketler kaydedildi") // başarı iletisi yalnızca tüm adımlar bittikten sonra
         reloadLyrics() // gömülü söz değişmiş olabilir
     }
