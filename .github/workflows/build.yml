@@ -112,7 +112,7 @@ jobs:
       - name: APK imzasını doğrula
         if: github.event_name != 'schedule'
         run: |
-          APK_PATH="app/build/outputs/apk/release/SadeMuzik-v${{ steps.version.outputs.new_name }}-release.apk"
+          APK_PATH="app/build/outputs/apk/release/Muzik-v${{ steps.version.outputs.new_name }}-release.apk"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
           "$APKSIGNER" verify --verbose "$APK_PATH"
 
@@ -121,8 +121,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.new_name }}
-          name: SadeMuzik v${{ steps.version.outputs.new_name }}
-          files: app/build/outputs/apk/release/SadeMuzik-v${{ steps.version.outputs.new_name }}-release.apk
+          name: Muzik v${{ steps.version.outputs.new_name }}
+          files: app/build/outputs/apk/release/Muzik-v${{ steps.version.outputs.new_name }}-release.apk
           make_latest: true
 
       - name: 24 Saatten Eski Sürümleri, Tag'leri ve Önbellekleri Temizle
