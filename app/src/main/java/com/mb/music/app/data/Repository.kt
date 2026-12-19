@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 fun requiredPermissions(): Array<String> =
     if (Build.VERSION.SDK_INT >= 33)
@@ -48,6 +49,26 @@ class Repository(private val app: Context, val db: MusicDb, private val prefs: P
     private var debounceJob: Job? = null
     private var observing = false
 
+    /**
+     * Etiket düzenlemesinden sonra MediaStore henüz yetişmediyse (eski başlık/yol ya da 0 süre) kütüphaneyi
+     * doğru değerlerle tutar. MediaStore satırı beklenen başlık, yol ve süreye ulaşınca kayıt silinir.
+     */
+    private class Pin(val track: TrackEntity, val at: Long)
+    private val pins = ConcurrentHashMap<Long, Pin>()
+
+    /**
+     * Düzenlenmiş parçayı Room önbelleğine anında yazar (yeni yol, başlık, süre); kimlik değiştiyse eski satır silinir.
+     * Ardından yapılacak [sync] MediaStore gecikse bile bu değerleri bozmaz.
+     */
+    suspend fun commitEdited(oldId: Long, updated: TrackEntity) {
+        pins[updated.id] = Pin(updated, System.currentTimeMillis())
+        if (oldId != updated.id) {
+            pins.remove(oldId)
+            dao.deleteTrack(oldId)
+        }
+        dao.insertTracks(listOf(updated))
+    }
+
     /** MediaStore -> Room eşitlemesi. Favoriler/listeler ayrı tablolarda olduğundan korunur. */
     suspend fun sync() {
         if (!hasAudioPermission(app)) return
@@ -58,8 +79,9 @@ class Repository(private val app: Context, val db: MusicDb, private val prefs: P
                 val sub = prefs.includeSub.first()
                 val roots = uris.mapNotNull { treeUriToPath(Uri.parse(it)) }.distinct()
                 // Klasör seçilmediyse hiçbir şey taranmaz; kütüphane boşaltılır.
+                val old = if (roots.isEmpty()) emptyMap() else dao.allTracks().associateBy { it.id }
                 val list = if (roots.isEmpty()) emptyList()
-                else withContext(Dispatchers.IO) { queryMediaStore(roots, sub) }
+                else withContext(Dispatchers.IO) { queryMediaStore(roots, sub, old) }
                 dao.replaceTracks(list)
             } catch (e: Exception) {
                 Log.e("Repository", "sync failed", e)
@@ -73,7 +95,7 @@ class Repository(private val app: Context, val db: MusicDb, private val prefs: P
         s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
     /** Yalnızca [roots] altındaki (alt klasörler açıksa onlar dahil) ses dosyalarını döndürür. */
-    private fun queryMediaStore(roots: List<String>, includeSub: Boolean): List<TrackEntity> {
+    private fun queryMediaStore(roots: List<String>, includeSub: Boolean, old: Map<Long, TrackEntity>): List<TrackEntity> {
         val out = ArrayList<TrackEntity>()
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
@@ -126,22 +148,42 @@ class Repository(private val app: Context, val db: MusicDb, private val prefs: P
                 val title = c.getString(iTitle)?.takeIf { it.isNotBlank() } ?: file.nameWithoutExtension
                 val artist = c.getString(iArtist).clean("Bilinmeyen sanatçı")
                 val album = c.getString(iAlbum).clean("Bilinmeyen albüm")
-                out.add(
-                    TrackEntity(
-                        id = id,
-                        title = title,
-                        artist = artist,
-                        album = album,
-                        albumId = c.getLong(iAlbumId),
-                        durationMs = c.getLong(iDur),
-                        dateAdded = c.getLong(iDate),
-                        path = path,
-                        folder = file.parent ?: "",
-                        mime = c.getString(iMime) ?: "",
-                        size = c.getLong(iSize),
-                        trackNo = c.getInt(iTrack) % 1000
-                    )
+                val size = c.getLong(iSize)
+                // MediaStore süresi 0 / null / gecikmeliyse: önceki geçerli süre ya da doğrudan dosyadan (MediaMetadataRetriever)
+                var duration = c.getLong(iDur)
+                if (duration <= 0) {
+                    val prev = old[id]
+                    duration = if (prev != null && prev.path == path && prev.size == size && prev.durationMs > 0) prev.durationMs
+                    else AudioDuration.read(app, Items.trackUri(id), path)
+                }
+                var entity = TrackEntity(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    albumId = c.getLong(iAlbumId),
+                    durationMs = duration,
+                    dateAdded = c.getLong(iDate),
+                    path = path,
+                    folder = file.parent ?: "",
+                    mime = c.getString(iMime) ?: "",
+                    size = size,
+                    trackNo = c.getInt(iTrack) % 1000
                 )
+                pins[id]?.let { pin ->
+                    val p = pin.track
+                    val stale = entity.title != p.title || entity.path != p.path
+                    if (!stale && entity.durationMs > 0 || System.currentTimeMillis() - pin.at > PIN_TTL_MS) {
+                        pins.remove(id) // MediaStore yetişti (ya da süre doldu)
+                    } else {
+                        entity = entity.copy(
+                            title = p.title, artist = p.artist, album = p.album, trackNo = p.trackNo,
+                            durationMs = p.durationMs.takeIf { it > 0 } ?: entity.durationMs,
+                            path = p.path, folder = p.folder, size = p.size.takeIf { it > 0 } ?: entity.size
+                        )
+                    }
+                }
+                out.add(entity)
             }
         }
         return out
@@ -280,6 +322,8 @@ class Repository(private val app: Context, val db: MusicDb, private val prefs: P
     }
 
     companion object {
+        private const val PIN_TTL_MS = 10 * 60 * 1000L
+
         /** Albüm / sanatçı / klasör bağlamları. Tanınmayan bağlam için null döner. */
         fun byContext(all: List<TrackEntity>, ctx: String): List<TrackEntity>? {
             return when {

@@ -63,6 +63,25 @@ public final class Id3Probe {
         }
     }
 
+    /**
+     * Dosyanın başındaki ID3v2 bloğunun toplam uzunluğu (başlık + gövde + varsa alt bilgi); etiket yoksa 0.
+     * Ses verisi boyutunu (dosya − etiketler) hesaplayıp yazma öncesi/sonrası karşılaştırmak için kullanılır.
+     */
+    public static long id3v2Length(File file) {
+        try (DataInputStream in = new DataInputStream(new FileInputStream(file))) {
+            byte[] h = new byte[10];
+            in.readFully(h);
+            if (h[0] != 'I' || h[1] != 'D' || h[2] != '3') return 0;
+            int size = sync(h, 6);
+            if (size < 0) return 0;
+            long total = 10L + size;
+            if ((h[5] & 0x10) != 0) total += 10; // alt bilgi (footer)
+            return Math.min(total, file.length());
+        } catch (IOException | RuntimeException e) {
+            return 0;
+        }
+    }
+
     private static int sync(byte[] b, int p) {
         return (b[p] & 0x7f) << 21 | (b[p + 1] & 0x7f) << 14 | (b[p + 2] & 0x7f) << 7 | (b[p + 3] & 0x7f);
     }

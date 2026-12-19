@@ -408,33 +408,54 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val snap = conn.releaseTrack(track.id)
         var current = track
         var error: String? = null
-        var note: String? = null
+        var message: String? = null
         try {
+            // Etiket yazımı → dosya adı değişimi → tarama → MediaStore/süre doğrulaması; hepsi bitmeden dönmez
             val res = withContext(Dispatchers.IO) { tagEditor.apply(track, uri, edited, st.initial) }
+            val newId = runCatching { ContentUris.parseId(res.newUri) }.getOrNull()?.takeIf { it > 0 } ?: track.id
+            val updated = track.copy(
+                id = newId,
+                title = edited.title,
+                artist = edited.artist.ifBlank { "Bilinmeyen sanatçı" },
+                album = edited.album.ifBlank { "Bilinmeyen albüm" },
+                durationMs = res.durationMs.takeIf { it > 0 } ?: track.durationMs,
+                path = res.newPath,
+                folder = File(res.newPath).parent ?: track.folder,
+                size = res.size.takeIf { it > 0 } ?: track.size,
+                trackNo = (edited.trackNo.toIntOrNull() ?: 0) % 1000
+            )
             if (res.newPath != track.path) {
                 // Favoriler ve çalma listeleri yola göre tutulur: yeni yola taşınır
                 dao.renameFavorite(track.path, res.newPath)
                 dao.renamePlaylistPath(track.path, res.newPath)
             }
-            // Tek kaynak: taranmış MediaStore → Room → liste, arama, oynatıcı ve bildirim. Satır elle yamalanmaz.
+            // Şarkılar, Klasörler, albüm/sanatçı listeleri Room'dan beslenir: yeni yol, başlık ve süre anında yazılır;
+            // ardından yapılan eşitleme MediaStore gecikse bile bu değerleri bozmaz.
+            repo.commitEdited(track.id, updated)
+            current = updated
             repo.sync()
-            current = dao.track(track.id) ?: track.copy(path = res.newPath)
-            note = res.note
-            if (res.tagsWritten && edited.title.isNotBlank() && current.title != edited.title) {
-                note = (note?.plus(" ") ?: "") + "Etiket dosyaya yazıldı ama medya dizinindeki başlık henüz güncellenmedi."
+            current = dao.track(newId) ?: updated
+            message = when {
+                res.note != null -> res.note
+                res.tagsWritten && res.renamed -> "Etiketler yazıldı ve dosya adı güncellendi"
+                res.renamed -> "Dosya adı güncellendi"
+                else -> "Etiketler kaydedildi"
             }
         } catch (ex: Exception) {
             error = ex.message ?: ex.javaClass.simpleName
+            // Geri alma yapıldıysa kütüphane gerçek durumu göstersin
+            runCatching { repo.sync() }
+            current = dao.track(track.id) ?: track
         } finally {
-            // Hata olsa da çalma kaldığı yerden sürer; kuyruk ve bildirim güncel Room satırıyla yenilenir
-            conn.refreshTrack(current, snap)
+            // Hata olsa da çalma kaldığı yerden sürer; kuyruk, mini oynatıcı ve bildirim güncel Room satırıyla yenilenir
+            conn.refreshTrack(current, snap, track.id)
         }
         if (error != null) {
             tagUi.update { it.copy(saving = false, error = "Kaydedilemedi: $error") }
             return
         }
         tagUi.value = TagUi()
-        toast(note ?: "Etiketler kaydedildi")
+        toast(message ?: "Etiketler kaydedildi") // başarı iletisi yalnızca tüm adımlar bittikten sonra
         reloadLyrics() // gömülü söz değişmiş olabilir
     }
 

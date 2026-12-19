@@ -71,6 +71,9 @@ abstract class MusicDao {
     @Query("DELETE FROM tracks")
     abstract suspend fun clearTracks()
 
+    @Query("DELETE FROM tracks WHERE id = :id")
+    abstract suspend fun deleteTrack(id: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertTracks(list: List<TrackEntity>)
 

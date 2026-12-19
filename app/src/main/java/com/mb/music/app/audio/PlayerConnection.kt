@@ -195,14 +195,15 @@ class PlayerConnection(private val appCtx: Context) {
 
     /**
      * Düzenlenen parçanın kuyruktaki tüm kopyalarını yeni bilgiyle değiştirir; [snap] varsa kaldığı yerden sürdürür.
-     * Parça kimliği değişmediği için favori, liste ve kuyruk sırası korunur.
+     * [oldId] düzenlemeden önceki parça kimliğidir (kimlik değişmediyse [track].id); kuyruk sırası korunur.
+     * Yeni URI, başlık, süre ve yol kuyruktaki öğeye ve mini oynatıcıya anında yansır.
      */
-    fun refreshTrack(track: TrackEntity, snap: EditSnapshot?) {
+    fun refreshTrack(track: TrackEntity, snap: EditSnapshot?, oldId: Long = track.id) {
         val c = controller ?: return
         if (!c.isConnected) return
         for (i in 0 until c.mediaItemCount) {
             val item = c.getMediaItemAt(i)
-            if (item.isExternal || item.extraTrackId != track.id) continue
+            if (item.isExternal || item.extraTrackId != oldId) continue
             val ctx = MediaIds.parseTrack(item.mediaId)?.first ?: MediaIds.SONGS
             c.replaceMediaItem(i, track.toMediaItem(ctx))
         }

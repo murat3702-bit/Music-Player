@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
+import com.mb.music.app.data.AudioDuration
 import com.mb.music.app.data.TrackEntity
 import org.jaudiotagger.audio.AudioFile
 import org.jaudiotagger.tag.id3.ID3v24Tag
@@ -29,8 +30,11 @@ import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Level
 import java.util.logging.Logger
+import kotlin.math.abs
+import kotlin.math.max
 
 /** Düzenlenebilir etiket alanları. Boş metin "alan yok" demektir. */
 data class TagFields(
@@ -53,12 +57,20 @@ sealed interface Access {
 
 data class EditResult(
     val newPath: String,
+    /** Dosyanın (taramadan dönen) güncel URI'si; kimlik değişmediyse özgün URI. */
+    val newUri: Uri,
     val tagsWritten: Boolean,
     val renamed: Boolean,
-    /** MediaScanner dosyayı zamanında dizinledi mi. */
+    /** MediaStore satırı beklenen başlık, yol ve süreyle hazır mı (değilse uygulama önbelleği yine de doğru değerlerle yenilenir). */
     val indexed: Boolean,
+    /** Süre (ms): MediaStore'dan, 0/null/gecikmeliyse doğrudan dosyadan (MediaMetadataRetriever). */
+    val durationMs: Long,
+    val size: Long,
     val note: String?
 )
+
+/** Dosyanın yazma öncesi/sonrası durumu: bayt boyutu ve çalma süresi. */
+internal data class Probe(val size: Long, val durationMs: Long)
 
 /**
  * Ses dosyası etiketlerini yazar ve dosyayı yeniden adlandırır.
@@ -129,7 +141,9 @@ class TagEditor(private val ctx: Context) {
     }
 
     /**
-     * Değişen etiketleri yazar ve (başlık doluysa) dosyayı başlığa göre yeniden adlandırır.
+     * Sıra: (1) etiket yazımı, (2) dosya adı değişimi (doğrudan Başlık'a göre, uzantı korunur), (3) ikisi de
+     * bittikten sonra yeni yolun taranması ve MediaStore'un beklenmesi, (4) süre MediaStore'dan gelmezse dosyadan okunması.
+     * Yazma öncesi/sonrası dosya boyutu ve süre denetlenir; bozulma ya da 0 süre varsa değişiklik geri alınır ve hata fırlatılır.
      * Engelleyici çağrıdır. Oynatıcı bu dosyayı bırakmış olmalıdır.
      */
     fun apply(track: TrackEntity, uri: Uri, edited: TagFields, initial: TagFields): EditResult {
@@ -137,16 +151,15 @@ class TagEditor(private val ctx: Context) {
         val ext = file.extension
         var written = false
         var note: String? = null
+        val before = probe(uri, track.path)
 
-        // Desteklenmeyen biçimlerde (ör. .opus) yalnızca dosya adı değişir
-        var indexed = true
+        // (1) Etiket yazımı. Desteklenmeyen biçimlerde (ör. .opus) yalnızca dosya adı değişir
         if ((edited != initial || ext.equals("mp3", ignoreCase = true)) && canWriteTags(ext)) {
-            writeTags(uri, ext, edited, initial)
+            writeTags(uri, ext, edited, initial, before)
             written = true
-            // Yeniden adlandırmadan ÖNCE taranır: satır hâlâ eski yoldadır ve yeni etiketi bu taramayla okur
-            indexed = scan(track.path)
         }
 
+        // (2) Dosya adı: doğrudan Başlık'tan, uzantı korunarak
         var path = track.path
         var renamed = false
         val target = FileNames.fileName(edited.title, ext)
@@ -161,27 +174,51 @@ class TagEditor(private val ctx: Context) {
                     renamed = path != track.path
                 } catch (e: Exception) {
                     // Etiketler zaten yazıldı: hatayı gizlemeden, yazılanı kaybetmeden bildir
-                    note = (note?.plus(" ") ?: "") + "Dosya adı değiştirilemedi: ${e.message}"
+                    note = "Etiketler yazıldı ancak dosya adı değiştirilemedi: ${e.message}"
                 }
             }
         }
-        if (renamed || !written) indexed = scan(path) && indexed
-        if (!indexed) note = (note?.plus(" ") ?: "") + "Medya dizini zamanında yenilenmedi."
-        return EditResult(path, written, renamed, indexed, note)
+
+        // (3) Etiket ve ad işlemi bitti: yeni yol taranır, MediaStore satırı beklenir
+        val scanned = scan(path)
+        val finalUri = scanned ?: uri
+        val row = awaitIndexed(finalUri, edited.title, path)
+
+        // (4) Süre: MediaStore 0 / null / gecikmeliyse doğrudan dosyadan
+        val storeDuration = row?.durationMs ?: 0L
+        val duration = if (storeDuration > 0) storeDuration else AudioDuration.read(ctx, finalUri, path)
+        val size = sizeOf(finalUri).takeIf { it > 0 } ?: File(path).length()
+
+        // Son denetim: dosya yerinde, boş değil ve (öncesinde çalınabiliyorduysa) hâlâ çalınabilir
+        val problem = when {
+            !File(path).exists() -> "Dosya bulunamadı: $path"
+            size <= 0 -> "Dosya boş görünüyor"
+            before.durationMs > 0 && duration <= 0 -> "Dosyanın süresi okunamıyor (0:00)"
+            else -> null
+        }
+        if (problem != null) {
+            if (renamed) runCatching { rename(finalUri, File(path), file.name) }
+            scan(if (renamed) track.path else path)
+            throw IOException("İşlem sonrası dosya doğrulanamadı: $problem" + if (renamed) " (dosya adı geri alındı)" else "")
+        }
+        return EditResult(path, finalUri, written, renamed, row != null && row.ready, duration, size, note)
     }
 
     // ------------------------------------------------------------- etiket yazma
 
-    private fun writeTags(uri: Uri, ext: String, edited: TagFields, initial: TagFields) {
+    private fun writeTags(uri: Uri, ext: String, edited: TagFields, initial: TagFields, before: Probe) {
         val e = ext.lowercase(Locale.ROOT)
         val dir = workDir.also { clean(it) }
         val backup = File(dir, "backup.$e")
         val work = File(dir, "work.$e")
         try {
             copyFromUri(uri, backup)
+            if (before.size > 0 && backup.length() != before.size) throw IOException("Yedek eksik kopyalandı")
             backup.copyTo(work, overwrite = true)
             editFile(work, e, edited, initial)
             verifyWork(work, e, edited)
+            // Yazma ÖNCESİ: düzenlenen kopyanın boyutu ve süresi özgün dosyayla uyumlu olmalı
+            verifyIntegrity(backup, work, e, before.durationMs, afterUri = null)
             try {
                 val out = resolver.openOutputStream(uri, "wt") ?: throw IOException("Dosya yazma akışı açılamadı")
                 out.use { o -> work.inputStream().use { it.copyTo(o) } }
@@ -190,19 +227,70 @@ class TagEditor(private val ctx: Context) {
                 if (!written.contentEquals(work.inputStream().use { digest(it) })) {
                     throw IOException("Dosyaya yazılan veri doğrulanamadı")
                 }
+                // Yazma SONRASI: gerçek dosyanın boyutu ve süresi (0:00 olmamalı)
+                verifyIntegrity(backup, work, e, before.durationMs, afterUri = uri)
             } catch (ex: Exception) {
-                // Yazma yarıda kaldı ya da doğrulanamadı: özgün dosya yedekten geri konur, hata yukarı iletilir
+                // Yazma yarıda kaldı, doğrulanamadı ya da dosya bozuldu: özgün dosya yedekten geri konur, hata yukarı iletilir
                 val restored = runCatching {
                     resolver.openOutputStream(uri, "wt")!!.use { o -> backup.inputStream().use { it.copyTo(o) } }
-                }.isSuccess
+                    val back = resolver.openInputStream(uri)?.use { digest(it) }
+                    back != null && back.contentEquals(backup.inputStream().use { digest(it) })
+                }.getOrDefault(false)
                 throw IOException(
-                    "Etiket yazılamadı: ${ex.message}" + if (restored) " (özgün dosya korundu)" else " (özgün dosya geri yüklenemedi!)", ex
+                    "Etiket yazılamadı: ${ex.message}" + if (restored) " (özgün dosya geri yüklendi)" else " (özgün dosya geri yüklenemedi!)", ex
                 )
             }
         } finally {
             clean(dir)
         }
     }
+
+    /**
+     * Bozulma denetimi. [afterUri] null ise düzenlenen kopya ([work]), değilse yazılmış gerçek dosya denetlenir:
+     * boyut > 0; MP3'te ses verisi boyutu (dosya − ID3 blokları) özgün dosyayla aynı; süre okunabiliyor ve
+     * özgün süreyle uyumlu (öncesinde çalınabiliyorsa 0 kabul edilmez). Tutmazsa hata fırlatır.
+     */
+    private fun verifyIntegrity(backup: File, work: File, ext: String, beforeDurationMs: Long, afterUri: Uri?) {
+        val size = if (afterUri != null) sizeOf(afterUri) else work.length()
+        if (size <= 0) throw IOException("Dosya boş ya da boyutu okunamadı")
+        if (afterUri != null && size != work.length()) {
+            throw IOException("Dosya boyutu beklenenden farklı ($size ≠ ${work.length()} bayt)")
+        }
+        if (ext == "mp3") {
+            val old = audioPayload(backup)
+            val new = audioPayload(work)
+            if (new <= 0 || abs(new - old) > max(4096L, old / 200)) {
+                throw IOException("Ses verisi boyutu değişti ($old → $new bayt); ID3 başlığı bozulmuş olabilir")
+            }
+        }
+        val duration = if (afterUri != null) AudioDuration.read(ctx, afterUri, null) else AudioDuration.read(ctx, null, work.path)
+        if (beforeDurationMs > 0) {
+            if (duration <= 0) throw IOException("Dosyanın süresi okunamıyor (0:00)")
+            if (abs(duration - beforeDurationMs) > max(2000L, beforeDurationMs / 33)) {
+                throw IOException("Dosya süresi değişti (${beforeDurationMs / 1000} sn → ${duration / 1000} sn)")
+            }
+        }
+    }
+
+    /** Dosya boyutu − baştaki ID3v2 bloğu − sondaki ID3v1 bloğu (varsa). */
+    private fun audioPayload(f: File): Long {
+        var n = f.length() - Id3Probe.id3v2Length(f)
+        RandomAccessFile(f, "r").use { r ->
+            if (r.length() >= 128) {
+                r.seek(r.length() - 128)
+                val h = ByteArray(3)
+                r.readFully(h)
+                if (String(h, Charsets.ISO_8859_1) == "TAG") n -= 128
+            }
+        }
+        return n
+    }
+
+    private fun probe(uri: Uri, path: String): Probe =
+        Probe(sizeOf(uri).takeIf { it > 0 } ?: File(path).length(), AudioDuration.read(ctx, uri, path))
+
+    private fun sizeOf(uri: Uri): Long =
+        runCatching { resolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: -1L
 
     private fun editFile(file: File, ext: String, edited: TagFields, initial: TagFields) {
         val audio: AudioFile = AudioFileIO.read(file)
@@ -320,15 +408,49 @@ class TagEditor(private val ctx: Context) {
             if (it.moveToFirst()) it.getString(0) else null
         }
 
-    /** MediaScannerConnection.scanFile ile dizini yeniler ve bitmesini bekler (en çok 4 sn); dizinlendiyse true. */
-    private fun scan(path: String): Boolean {
+    /** MediaScannerConnection.scanFile ile yeni yolu taratır ve bitmesini bekler (en çok 4 sn); dizinlenen URI ya da null. */
+    private fun scan(path: String): Uri? {
         val latch = CountDownLatch(1)
-        var indexed = false
-        MediaScannerConnection.scanFile(ctx, arrayOf(path), null) { _, uri ->
-            indexed = uri != null
+        val result = AtomicReference<Uri?>(null)
+        MediaScannerConnection.scanFile(ctx, arrayOf(path), null) { _, u ->
+            result.set(u)
             latch.countDown()
         }
-        return latch.await(4, TimeUnit.SECONDS) && indexed
+        return if (latch.await(4, TimeUnit.SECONDS)) result.get() else null
+    }
+
+    private class StoreRow(val title: String?, val durationMs: Long, val data: String?, val ready: Boolean)
+
+    private fun queryRow(uri: Uri, title: String, path: String): StoreRow? =
+        resolver.query(
+            uri, arrayOf(MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.DATA),
+            null, null, null
+        )?.use {
+            if (!it.moveToFirst()) return@use null
+            val t = it.getString(0)
+            val d = it.getLong(1) // null → 0
+            val p = it.getString(2)
+            StoreRow(t, d, p, d > 0 && p == path && (title.isBlank() || t == title))
+        }
+
+    /**
+     * MediaStore satırı yeni başlık, yeni yol ve sıfırdan büyük süreyle görünene dek kısa süre bekler (gecikmeli
+     * tarama). Hâlâ eski başlık görünüyorsa başlık doğrudan satıra yazılır. Hazır olmayan son satır döner;
+     * çağıran süreyi dosyadan okur, uygulama önbelleği zaten doğru değerlerle yenilenir.
+     */
+    private fun awaitIndexed(uri: Uri, title: String, path: String): StoreRow? {
+        var row: StoreRow? = null
+        repeat(8) { attempt ->
+            row = runCatching { queryRow(uri, title, path) }.getOrNull()
+            if (row?.ready == true) return row
+            if (attempt == 4 && row != null && row!!.title != title) {
+                runCatching {
+                    resolver.update(uri, ContentValues().apply { put(MediaStore.Audio.Media.TITLE, title) }, null, null)
+                }
+            }
+            Thread.sleep(300)
+        }
+        return row
     }
 
     // ------------------------------------------------------------- yardımcılar
