@@ -24,8 +24,8 @@ android {
         applicationId = "com.sade.muzik"
         minSdk = 26
         targetSdk = 35
-        versionCode = 42
-        versionName = "1.42"
+        versionCode = 43
+        versionName = "1.43"
 
         // Sadece modern 64-bit ARM mimarisini paketle (splits yerine güvenli yöntem)
         ndk {
